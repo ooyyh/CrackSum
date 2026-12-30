@@ -115,7 +115,7 @@ class GeminiUpstream(Upstream):
                 _remember(proxy)
             return text, None
         if proxy:
-            egress.POOL.mark_bad(proxy, 120)
+            egress.POOL.mark_bad(proxy, 600)
             _forget(proxy)
         return None, None
 
