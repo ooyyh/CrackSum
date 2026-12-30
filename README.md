@@ -14,17 +14,20 @@ Koyeb 免费实例只有 512MB，原本 9 个项目各跑一个服务（Go / Bun
 
 ## 上游与状态
 
-| model | 上游 | 实现 | 状态 |
+| model | 上游 | 实现 | 实测 |
 |---|---|---|---|
-| `qwen3.7-plus` | chat.qwen.ai（Studio 匿名） | `app/upstreams/qwen.py` | ✅ 需 `/admin/identities` 注入设备身份 |
-| `alice-anon` | alice.yandex.ru | `alice.py` + `alice_ws.py` | ✅ |
-| `deepseek-v4-1-flash-1214-abliterated` | nomask | `nomask.py` | ✅ |
-| `faceb/free` | faceb.ai | `faceb.py` | ✅ |
-| `auto` | chatgpt（匿名注册） | `chatgpt*.py` | ✅ |
-| `kilo-auto/free` | api.kilo.ai | `kilo.py` | ✅ 纯反代，匿名可用 |
-| `gemini-*` | gemini.google.com | `gemini.py` + `gemini_impl/` | ✅ 走出口池（机房 IP 直连会 1007） |
+| `qwen3.7-plus` | chat.qwen.ai（Studio 匿名） | `app/upstreams/qwen.py` | 需 `/admin/identities` 注入设备身份，否则 429 |
+| `alice-anon` | alice.yandex.ru | `alice.py` + `alice_ws.py` | ✅ 流式 6s / 非流式 78s |
+| `deepseek-v4-1-flash-1214-abliterated` | nomask | `nomask.py` | ⚠️ 40s~100s+，经常顶到超时 |
+| `faceb/free` | faceb.ai | `faceb.py` | ✅ 21s |
+| `auto` | chatgpt（匿名注册） | `chatgpt*.py` | ❌ 上游 `RemoteProtocolError`，匿名链路被断 |
+| `kilo-auto/free` | api.kilo.ai | `kilo.py` | ✅ 3s |
+| `gemini-*` | gemini.google.com | `gemini.py` + `gemini_impl/` | ✅ 10~40s（并发抢出口 + 粘住能过 Google 的 IP） |
 | `glm-*` | chat.z.ai | `glm.py` + `glm_impl.py` | ⛔ 上游要阿里云滑块 `captcha_verify_param`，默认 `ENABLE_GLM=0` |
-| `duck/*` | duck.ai | 未实现 | ⛔ 上游按请求下发随机混淆 JS + 图片验证码，机房 IP 直接 418，默认 `ENABLE_DUCK=0` |
+| `duck/*` | duck.ai | 未实现 | ⛔ 按请求下发随机混淆 JS + 图片验证码，机房 IP 直接 418，默认 `ENABLE_DUCK=0` |
+
+> 慢上游请用 `"stream": true`：非流式请求超过 85s 会被网关判超时（Cloudflare 101s 会先把连接掐掉）。
+
 
 glm / duck 不是"协议难写"，是上游加了口令式反爬：glm 需要解阿里云滑块，duck 需要过得去人机验证的出口 IP。
 两者的代码位置都留着，拿到出口/验证码通道后把开关打开即可。
