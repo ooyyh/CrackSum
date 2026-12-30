@@ -4,7 +4,8 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PORT=8000 \
     CRACKSUM_DATA=/data \
-    CAPTCHA_CDN_CACHE=/app/glm_captcha_node/cdn-cache
+    CAPTCHA_CDN_CACHE=/app/glm_captcha_node/cdn-cache \
+    CAPTCHA_STALL_MS=20000
 
 WORKDIR /app
 

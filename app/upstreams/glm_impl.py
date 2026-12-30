@@ -208,6 +208,7 @@ class ZChat:
                 # z.ai 的流是"带索引的补丁"：edit_content 替换 text[edit_index:]，
                 # delta_content 追加。thinking 的增量也要算进去，否则索引对不上。
                 buf = ""
+                last_err = ""
                 for line in r.iter_lines():
                     if line:
                         decoded = line.decode('utf-8')
@@ -218,6 +219,9 @@ class ZChat:
                             try:
                                 data_json = json.loads(data_str)
                                 inner = data_json.get("data") if isinstance(data_json.get("data"), dict) else {}
+
+                                if inner.get("error") and not last_err:
+                                    last_err = json.dumps(inner["error"])[:200]
 
                                 if inner.get("edit_content") is not None:
                                     idx = int(inner.get("edit_index") or 0)
@@ -232,6 +236,9 @@ class ZChat:
                             except Exception:
                                 pass
                 full_assistant_content = buf
+
+            if not (full_assistant_content or "").strip() and last_err:
+                raise RuntimeError(f"zai: {last_err}")
 
             # 剥掉开头的思考块（<details ...> ... </details>）
             if full_assistant_content:

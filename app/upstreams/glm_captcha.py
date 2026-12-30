@@ -93,6 +93,8 @@ def solve_param(scene: str = SCENE_ID, region: str = REGION, prefix: str = PREFI
     cache_dir = os.environ.get("CAPTCHA_CDN_CACHE")
     if cache_dir:
         env["CAPTCHA_CDN_CACHE"] = cache_dir
+    # 慢机器上 6s 的 stall 阈值太激进，会把正常的 pe.js 判成卡死
+    env.setdefault("CAPTCHA_STALL_MS", os.environ.get("ZAI_STALL_MS", "20000"))
 
     attempts = int(os.environ.get("ZAI_SOLVER_RETRIES", "2"))
     last = ""
