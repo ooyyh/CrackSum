@@ -32,6 +32,29 @@ except Exception:
 # 换出口时必须重置，否则一直用第一个代理。
 _IMPL_LOCK = threading.Lock()
 
+# 记住对 Google 好使的出口（免费代理里能过 Google 的是少数）
+GOOD: List[str] = []
+GOOD_LOCK = threading.Lock()
+GOOD_MAX = 8
+
+
+def _remember(px: Optional[str]) -> None:
+    if not px:
+        return
+    with GOOD_LOCK:
+        if px in GOOD:
+            GOOD.remove(px)
+        GOOD.insert(0, px)
+        del GOOD[GOOD_MAX:]
+
+
+def _forget(px: Optional[str]) -> None:
+    if not px:
+        return
+    with GOOD_LOCK:
+        if px in GOOD:
+            GOOD.remove(px)
+
 
 def _flatten(messages: List[Dict[str, Any]]) -> str:
     names = {"system": "System", "user": "User", "assistant": "Assistant"}
@@ -60,7 +83,16 @@ class GeminiUpstream(Upstream):
 
     def _candidates(self, n: int = 3) -> List[Optional[str]]:
         out: List[Optional[str]] = []
-        for _ in range(n):
+        # 先用记住的"对 Google 好使"的出口，收敛得快
+        live = set(egress.POOL.working)
+        for px in list(GOOD):
+            if px in live and px not in out:
+                out.append(px)
+            if len(out) >= max(2, n // 2):
+                break
+        for _ in range(n * 2):
+            if len(out) >= n:
+                break
             px = egress.POOL.pick()
             if px and px not in out:
                 out.append(px)
@@ -75,13 +107,16 @@ class GeminiUpstream(Upstream):
         except Exception as e:  # noqa: BLE001
             if proxy:
                 egress.POOL.mark_bad(proxy, 180)
+            _forget(proxy)
             return None, e
         if text:
             if proxy:
                 egress.POOL.mark_good(proxy)
+                _remember(proxy)
             return text, None
         if proxy:
             egress.POOL.mark_bad(proxy, 120)
+            _forget(proxy)
         return None, None
 
     async def _call(self, prompt: str, mode: int, think: int, extra):

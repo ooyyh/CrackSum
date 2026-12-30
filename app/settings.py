@@ -87,9 +87,9 @@ KILO_KEY = os.environ.get("KILO_KEY", "").strip()
 
 ENABLE_GEMINI = os.environ.get("ENABLE_GEMINI", "1") == "1"
 # 单次出口尝试的超时；并发抢 3 条出口，整体预算 ~= 这个值 + 15s
-GEMINI_TIMEOUT = os.environ.get("GEMINI_TIMEOUT", "20")
+GEMINI_TIMEOUT = os.environ.get("GEMINI_TIMEOUT", "28")
 # 并发抢几条出口（池子里 40 条，随机挑，Google 对机房代理挑得很凶）
-GEMINI_ATTEMPTS = int(os.environ.get("GEMINI_ATTEMPTS", "6"))
+GEMINI_ATTEMPTS = int(os.environ.get("GEMINI_ATTEMPTS", "8"))
 
 # --- duck（duck.ai）--------------------------------------------------------
 # 上游改成按请求随机下发混淆 JS 挑战 + 图片验证码，机房 IP 直接 418，
