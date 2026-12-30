@@ -8,11 +8,21 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl \
+        ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
+
+# ---- Node（glm 的验证码 solver.js 用它，纯 JS + happy-dom，不需要浏览器）----
+RUN curl -fsSL https://nodejs.org/dist/v22.21.1/node-v22.21.1-linux-x64.tar.xz \
+        | tar -xJ -C /usr/local --strip-components=1 \
+    && node -v && npm -v
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+
+# ---- 验证码 solver（solver.js + happy-dom/undici）----
+COPY glm_captcha_node ./glm_captcha_node
+RUN cd glm_captcha_node && (npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund) \
+    && node -e "require('happy-dom'); console.log('happy-dom ok')"
 
 COPY app ./app
 

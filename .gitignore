@@ -30,3 +30,6 @@ Thumbs.db
 _*.py
 _.*.json
 push*.log
+
+# node deps for the captcha solver
+glm_captcha_node/node_modules/

@@ -1,42 +1,43 @@
 # -*- coding: utf-8 -*-
-"""chat.z.ai 的阿里云滑块验证码 —— 纯协议实现（captcha.go 的 Python 移植）。
+"""chat.z.ai 的阿里云验证码：调 glm_captcha_node/solver.js（Node + happy-dom，无浏览器）。
 
-流程：
-  DeviceData = AES128CBC(KEY_HE, join([appKey,"W",AES128CBC(KEY_O,c),"W20220202","CLOUD",""]))
-  InitCaptchaV3(DeviceData) -> CertifyId
-  track = {TrackList:{startTime}, TrackStartTime, VerifyTime, arg=generateArg(CertifyId)}
-  data  = encrypt(b64(zlib(aliHash(track,"0000") + track)))
-  VerifyCaptchaV3(CaptchaVerifyParam={certifyId,data,deviceToken,sceneId}) -> securityToken
-  captcha_verify_param = b64({certifyId,isSign:true,sceneId,securityToken})
-
-不需要浏览器，只需要一个 deviceToken（SG_WEB#<hash>-h-<ts>-<rand> 的 base64）。
+solver.js 的契约：
+    node solver.js <scene> <region> <prefix>
+    成功时 stdout 打印 VERIFY_PARAM=<base64>
+    退出码 0 成功 / 2 超时 / 3 init 失败 / 4 失败 / 5 onError / 6 参数错误
 """
 from __future__ import annotations
 
 import base64
-import binascii
 import hashlib
-import hmac
 import json
+import logging
 import os
-import random
+import re
+import shutil
+import subprocess
 import time
 import uuid
 import zlib
-from typing import Any, Dict, Optional, Tuple
+from pathlib import Path
+from typing import Dict, Optional, Tuple
 from urllib.parse import quote
 
 import httpx
 
-# --- 常量（来自 Z.AI 前端，公开值） ----------------------------------------
-# Z.AI 前端里嵌的阿里云验证码 AccessKey（属于站点自己的公开凭据，不进仓库）
-# 取值见 D3-vin/GLM-ZAI-2API 的 internal/app/captcha.go，运行时注入：
-#   ZAI_CAPTCHA_AK / ZAI_CAPTCHA_SK
+log = logging.getLogger("glm-captcha")
+
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+SOLVER_DIR = Path(os.environ.get("ZAI_SOLVER_DIR", str(BASE_DIR / "glm_captcha_node")))
+SCENE_ID = os.environ.get("ZAI_CAPTCHA_SCENE", "didk33e0").strip()
+REGION = os.environ.get("ZAI_CAPTCHA_REGION", "cn").strip()
+PREFIX = os.environ.get("ZAI_CAPTCHA_PREFIX", "no8xfe").strip()
+SOLVER_TIMEOUT = float(os.environ.get("ZAI_SOLVER_TIMEOUT", "120"))
+
+# 旧的纯 Python 阿里云直连参数（保留给调试；正常走 solver）
 CAPTCHA_AK = os.environ.get("ZAI_CAPTCHA_AK", "").strip()
 CAPTCHA_SK = os.environ.get("ZAI_CAPTCHA_SK", "").strip()
-SCENE_ID = os.environ.get("ZAI_CAPTCHA_SCENE", "didk33e0").strip()
-
-INIT_URL = "https://no8xfe.captcha-open-southeast.aliyuncs.com/"
+INIT_URL = "https://no8xfe.captcha-open.aliyuncs.com/"
 VERIFY_URL = "https://no8xfe-verify.captcha-open-southeast.aliyuncs.com/"
 
 DEVICE_APP_NAME = "saf-captcha"
@@ -46,14 +47,12 @@ AES_KEY_O = "c175a358550d02e2"
 AES_KEY_HE = "45f8ac1e1de14397"
 ENCRYPT_KEY = "3e627e1b4c63f913"
 ARG_CONSTANT = "4xrihv8zb8tf1mfj"
-
 ARG_PERM = [
     32, 50, 10, 51, 6, 44, 37, 16, 46, 11, 62, 19, 43, 25, 23, 30,
     60, 33, 53, 34, 7, 26, 12, 48, 5, 2, 20, 4, 61, 13, 47, 49,
     18, 29, 27, 22, 1, 17, 39, 56, 41, 38, 55, 31, 15, 58, 52, 40,
     8, 57, 45, 35, 59, 36, 42, 54, 63, 3, 24, 28, 14, 9, 0, 21,
 ]
-
 UA = os.environ.get(
     "ZAI_UA",
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -61,7 +60,68 @@ UA = os.environ.get(
 )
 
 
-# --- AES-128-CBC + 固定 IV ------------------------------------------------
+# ---------------------------------------------------------------- solver ----
+_node_path: Optional[str] = None
+
+
+def node_binary() -> Optional[str]:
+    global _node_path
+    if _node_path is None:
+        _node_path = shutil.which("node") or ""
+    return _node_path or None
+
+
+def solver_ready() -> bool:
+    return bool(node_binary()) and (SOLVER_DIR / "solver.js").exists() \
+        and (SOLVER_DIR / "node_modules").exists()
+
+
+def solve_param(scene: str = SCENE_ID, region: str = REGION, prefix: str = PREFIX) -> str:
+    """跑一次 solver.js，返回 captcha_verify_param（base64）。失败重试。"""
+    node = node_binary()
+    if not node:
+        raise RuntimeError("node not found — install node to enable glm captcha")
+    if not (SOLVER_DIR / "solver.js").exists():
+        raise RuntimeError(f"solver.js missing at {SOLVER_DIR}")
+
+    env = dict(os.environ)
+    env.setdefault("NODE_OPTIONS", "--max-old-space-size=256")
+
+    attempts = int(os.environ.get("ZAI_SOLVER_RETRIES", "3"))
+    last = ""
+    for i in range(attempts):
+        t0 = time.time()
+        proc = subprocess.run(
+            [node, "solver.js", scene, region, prefix],
+            cwd=str(SOLVER_DIR),
+            capture_output=True,
+            text=True,
+            timeout=SOLVER_TIMEOUT,
+            env=env,
+        )
+        out, err = proc.stdout or "", proc.stderr or ""
+        m = re.search(r"VERIFY_PARAM=(\S+)", out)
+        if m:
+            param = m.group(1)
+            log.info("solver ok in %.1fs (cid=%s)", time.time() - t0, _certify_id(param)[:12])
+            return param
+        last = f"rc={proc.returncode} {(err.strip() or out.strip())[:120]}"
+        log.warning("solver attempt %d failed: %s", i + 1, last)
+        time.sleep(1.5)
+    raise RuntimeError(f"solver failed after {attempts}: {last}")
+
+
+def _certify_id(param: str) -> str:
+    try:
+        raw = base64.b64decode(param + "=" * (-len(param) % 4)).decode("utf-8", "replace")
+        return json.loads(raw).get("certifyId", "")
+    except Exception:
+        return ""
+
+
+# ------------------------------------------------ 以下为旧纯 Python 直连实现 ----
+# 说明：阿里云现在要求 deviceToken 由 FeiLin 现场产出，这条路只能跑到 VerifyCode
+# F001/F014，留作参考，正常运行请用 solve_param()。
 def _device_iv() -> bytes:
     words = [808530483, 875902519, 943276354, 1128547654]
     return b"".join(w.to_bytes(4, "big") for w in words)
@@ -96,15 +156,17 @@ def fingerprint_from_token(device_token: str) -> str:
     return parts[1].split("-h-")[0]
 
 
-# --- Aliyun RPC 签名 -------------------------------------------------------
 def _enc(s: str) -> str:
     return quote(s, safe="-_.~")
 
 
 def aliyun_signature(params: Dict[str, str], secret: str) -> str:
+    import hashlib as _h
+    import hmac
+
     canonical = "&".join(f"{_enc(k)}={_enc(params[k])}" for k in sorted(params))
     string_to_sign = "POST&" + _enc("/") + "&" + _enc(canonical)
-    mac = hmac.new((secret + "&").encode(), string_to_sign.encode(), hashlib.sha1)
+    mac = hmac.new((secret + "&").encode(), string_to_sign.encode(), _h.sha1)
     return base64.b64encode(mac.digest()).decode()
 
 
@@ -116,7 +178,6 @@ def _ts() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-# --- 自研流密码 / hash -----------------------------------------------------
 def _ksa(key: str) -> list:
     r = list(ARG_PERM)
     n, rlen = key, 64
@@ -158,7 +219,6 @@ def ali_hash(input_str: str, salt: str) -> str:
     for i in range(f):
         j = (((i + j + e[i] + e[j]) >> 1) + ord(salt[i % len(salt)])) & (f - 1)
         e[i], e[j] = e[j], e[i]
-
     p = q = 0
     for ch in input_str.encode():
         q = ((p ^ q) + (e[p] ^ e[q])) & (f - 1)
@@ -166,135 +226,43 @@ def ali_hash(input_str: str, salt: str) -> str:
         c = ((ch + p + q) ^ e[p] ^ e[q]) & 0xFF
         e[p] = c
         p = (p + 1) & (f - 1)
-
     for step in range(2 * f):
         pos = step % f
         if pos:
             e[pos] ^= e[pos - 1]
         else:
             e[0] ^= e[f - 1]
-
     return "".join(f"{b:02x}" for b in e)
 
 
-# --- 阿里云两次调用 --------------------------------------------------------
 def init_captcha(device_data: str = "", attach: bool = False) -> str:
     if not (CAPTCHA_AK and CAPTCHA_SK):
         raise RuntimeError("set ZAI_CAPTCHA_AK / ZAI_CAPTCHA_SK")
     params = {
-        "AccessKeyId": CAPTCHA_AK,
-        "Action": "InitCaptchaV3",
-        "Format": "JSON",
-        "Language": "en",
-        "Mode": "popup",
-        "SceneId": SCENE_ID,
-        "SignatureMethod": "HMAC-SHA1",
-        "SignatureNonce": str(uuid.uuid4()),
-        "SignatureVersion": "1.0",
-        "Timestamp": _ts(),
-        "UpLang": "true",
+        "AccessKeyId": CAPTCHA_AK, "Action": "InitCaptchaV3", "Format": "JSON",
+        "Language": "en", "Mode": "popup", "SceneId": SCENE_ID,
+        "SignatureMethod": "HMAC-SHA1", "SignatureNonce": str(uuid.uuid4()),
+        "SignatureVersion": "1.0", "Timestamp": _ts(), "UpLang": "true",
         "Version": "2023-03-05",
     }
     if attach and device_data:
         params["DeviceData"] = device_data
     params["Signature"] = aliyun_signature(params, CAPTCHA_SK)
-
     with httpx.Client(timeout=30, trust_env=True) as c:
         r = c.post(INIT_URL, content=_query(params),
                    headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
                             "User-Agent": UA})
-    body = r.text
-    try:
-        return (r.json() or {}).get("CertifyId") or ""
-    except Exception:
-        raise RuntimeError(f"InitCaptchaV3: {r.status_code} {body[:200]}")
+    return (r.json() or {}).get("CertifyId") or ""
 
 
-def verify_captcha(certify_id: str, data_value: str, device_token: str) -> Tuple[str, str]:
-    cvp = json.dumps({
-        "certifyId": certify_id,
-        "data": data_value,
-        "deviceToken": device_token,
-        "sceneId": SCENE_ID,
-    }, separators=(",", ":"), ensure_ascii=False)
-
-    params = {
-        "AccessKeyId": CAPTCHA_AK,
-        "Action": "VerifyCaptchaV3",
-        "Format": "JSON",
-        "SignatureMethod": "HMAC-SHA1",
-        "SignatureVersion": "1.0",
-        "Timestamp": _ts(),
-        "Version": "2023-03-05",
-        "SceneId": SCENE_ID,
-        "CertifyId": certify_id,
-        "CaptchaVerifyParam": cvp,
-        "SignatureNonce": str(uuid.uuid4()),
-    }
-    params["Signature"] = aliyun_signature(params, CAPTCHA_SK)
-
-    with httpx.Client(timeout=30, trust_env=True) as c:
-        r = c.post(VERIFY_URL, content=_query(params),
-                   headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                            "User-Agent": UA, "Referer": ""})
-    try:
-        d = r.json()
-    except Exception:
-        raise RuntimeError(f"VerifyCaptchaV3: {r.status_code} {r.text[:200]}")
-
-    res = (d or {}).get("Result") or {}
-    if d.get("Success") and res.get("VerifyResult"):
-        st, ci = res.get("securityToken") or "", res.get("certifyId") or ""
-        if st and ci:
-            final = json.dumps({"certifyId": ci, "isSign": True, "sceneId": SCENE_ID,
-                                "securityToken": st}, separators=(",", ":"), ensure_ascii=False)
-            return base64.b64encode(final.encode()).decode(), ""
-    return "", f"verify failed: {json.dumps(d)[:220]}"
-
-
-# --- 一次完整流程 ----------------------------------------------------------
 def make_device_token(fp: Optional[str] = None) -> str:
-    """造一个 SG_WEB#<hash>-h-<ts>-<rand> 形态的 deviceToken。"""
     fp = fp or hashlib.sha1(os.urandom(16)).hexdigest()[:32]
-    raw = f"SG_WEB#{fp}-h-{int(time.time() * 1000)}-{random.randint(100000, 999999)}"
+    raw = f"SG_WEB#{fp}-h-{int(time.time() * 1000)}-{__import__('random').randint(100000, 999999)}"
     return base64.b64encode(raw.encode()).decode()
 
 
-def captcha_payload(device_token: str, prefix: str = "no8xfe", region: str = "sgp") -> Tuple[str, str]:
-    """跑完 Init→track→hash→zlib→encrypt→Verify，返回 base64 的 captcha_verify_param。"""
-    fp = fingerprint_from_token(device_token)
-    dd = ""
-    attach = False
-    if fp:
-        try:
-            dd = generate_device_data(SCENE_ID, prefix, region, fp)
-            attach = True
-        except Exception:
-            attach = False
-
-    certify_id = init_captcha(dd, attach)
-    if not certify_id:
-        return "", "initCaptcha returned empty CertifyId"
-
-    now = int(time.time() * 1000)
-    track = {
-        "TrackList": {"fi": "", "ks": "", "mc": "", "mp": "", "mu": "", "startTime": now,
-                      "tc": "", "te": "", "tmv": ""},
-        "TrackStartTime": now,
-        "VerifyTime": now + 15 + random.randint(0, 26),
-        "arg": generate_arg(certify_id),
-    }
-    raw = json.dumps(track, separators=(",", ":"), ensure_ascii=False)
-    combined = ali_hash(raw, "0000") + raw
-    final_val = encrypt(base64.b64encode(zlib.compress(combined.encode())))
-    return verify_captcha(certify_id, final_val, device_token)
-
-
 if __name__ == "__main__":
-    tok = os.environ.get("ZAI_DEVICE_TOKEN") or make_device_token()
-    print("deviceToken:", tok[:28], "...")
-    payload, err = captcha_payload(tok)
-    print("err:", err or "-")
-    print("payload:", (payload[:80] + "...") if payload else "(empty)")
-    if payload:
-        print("decoded:", base64.b64decode(payload).decode()[:200])
+    print("solver dir:", SOLVER_DIR, "| node:", node_binary(), "| ready:", solver_ready())
+    p = solve_param()
+    print("param:", p[:70], "...")
+    print("decoded:", base64.b64decode(p + "=" * (-len(p) % 4)).decode()[:200])

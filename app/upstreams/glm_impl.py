@@ -73,6 +73,8 @@ class ZChat:
         self.user_id = ""
         # 有效的 deviceToken（SG_WEB#... 的 base64）；为空则跳过验证码
         self.device_token = os.environ.get("ZAI_DEVICE_TOKEN", "").strip()
+        # 预先算好的 captcha_verify_param（由上层池子注入）
+        self.captcha_param = ""
         self.chat_id = str(uuid.uuid4())
         self.messages = []
         self.model = "glm-5.3-flash"
@@ -182,6 +184,15 @@ class ZChat:
                     payload["captcha_verify_param"] = param
             except Exception:
                 pass
+        elif self.captcha_param:
+            payload["captcha_verify_param"] = self.captcha_param
+        else:
+            # 没有预取的 param 就现场跑一次 solver（Node + happy-dom，无浏览器）
+            try:
+                from .glm_captcha import solve_param
+                payload["captcha_verify_param"] = solve_param()
+            except Exception:
+                pass
 
         full_assistant_content = ""
         
@@ -189,10 +200,14 @@ class ZChat:
         try:
             with self.session.post(url, headers=headers, json=payload, stream=True, timeout=60) as r:
                 if r.status_code != 200:
-                    # upstream error
+                    # upstream error —— 把状态码带出去，方便定位
+                    body = (r.text or "")[:200]
                     self.messages.pop()
-                    return
+                    raise RuntimeError(f"zai {r.status_code}: {body}")
 
+                # z.ai 的流是"带索引的补丁"：edit_content 替换 text[edit_index:]，
+                # delta_content 追加。thinking 的增量也要算进去，否则索引对不上。
+                buf = ""
                 for line in r.iter_lines():
                     if line:
                         decoded = line.decode('utf-8')
@@ -202,16 +217,31 @@ class ZChat:
                                 break
                             try:
                                 data_json = json.loads(data_str)
-                                
-                                if "data" in data_json and "delta_content" in data_json["data"]:
-                                    chunk = data_json["data"]["delta_content"]
-                                    full_assistant_content += chunk
-                                    
-                                elif "choices" in data_json:
-                                     chunk = data_json["choices"][0]["delta"].get("content", "")
-                                     full_assistant_content += chunk
-                                      
-                            except: pass
+                                inner = data_json.get("data") if isinstance(data_json.get("data"), dict) else {}
+
+                                if inner.get("edit_content") is not None:
+                                    idx = int(inner.get("edit_index") or 0)
+                                    buf = buf[:idx] + str(inner["edit_content"])
+                                if inner.get("delta_content"):
+                                    buf += str(inner["delta_content"])
+
+                                if "choices" in data_json:
+                                    chunk = data_json["choices"][0]["delta"].get("content", "")
+                                    buf += chunk or ""
+
+                            except Exception:
+                                pass
+                full_assistant_content = buf
+
+            # 剥掉开头的思考块（<details ...> ... </details>）
+            if full_assistant_content:
+                import re as _re
+                m = _re.match(r"\s*<details[\s\S]*?</details>\s*", full_assistant_content)
+                if m:
+                    full_assistant_content = full_assistant_content[m.end():]
+                elif "<details" in full_assistant_content[:200] and "</details>" not in full_assistant_content:
+                    full_assistant_content = ""
+                full_assistant_content = full_assistant_content.strip()
             
             if full_assistant_content:
                 self.messages.append({"role": "assistant", "content": full_assistant_content})

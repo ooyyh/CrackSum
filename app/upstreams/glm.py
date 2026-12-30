@@ -27,6 +27,51 @@ log = logging.getLogger("glm")
 BOT: ZChat | None = None
 BOT_LOCK = threading.Lock()
 
+# --- captcha_verify_param 池子 -------------------------------------------------
+# 每次请求要一个新的 param（solver.js 一次几秒），所以用后台线程预取，
+# 请求直接取现成的；取完立刻补一个。
+from .glm_captcha import solve_param, solver_ready
+
+PARAMS: List[str] = []
+PARAMS_LOCK = threading.Lock()
+# 预取会让 param 变旧（z.ai 侧有 TTL），默认现算
+PARAM_WANT = int(__import__("os").environ.get("ZAI_PARAM_POOL", "0"))
+_refilling = False
+
+
+def _take_param() -> str:
+    with PARAMS_LOCK:
+        if PARAMS:
+            return PARAMS.pop(0)
+    # 池子空了就现场算
+    return solve_param()
+
+
+def _refill() -> None:
+    global _refilling
+    with PARAMS_LOCK:
+        if _refilling:
+            return
+        need = PARAM_WANT - len(PARAMS)
+        _refilling = True
+    try:
+        while need > 0:
+            p = solve_param()
+            with PARAMS_LOCK:
+                PARAMS.append(p)
+            need -= 1
+    except Exception as e:  # noqa: BLE001
+        log.warning("glm captcha prefetch failed: %s", str(e)[:120])
+    finally:
+        with PARAMS_LOCK:
+            _refilling = False
+
+
+def warm_params() -> None:
+    if not solver_ready():
+        return
+    threading.Thread(target=_refill, daemon=True).start()
+
 
 def _flatten(messages: List[Dict[str, Any]]) -> str:
     names = {"system": "System", "user": "User", "assistant": "Assistant"}
@@ -106,14 +151,23 @@ class GlmUpstream(Upstream):
             bot = _get_bot(proxy)
             if proxy:
                 bot.session.proxies = {"http": proxy, "https": proxy}
+            bot.captcha_param = _take_param()
+            threading.Thread(target=_refill, daemon=True).start()
             try:
-                return bot.chat(prompt) or ""
+                text = bot.chat(prompt) or ""
             except Exception:
                 _reset_bot()
                 bot = _get_bot(proxy)
                 if proxy:
                     bot.session.proxies = {"http": proxy, "https": proxy}
-                return bot.chat(prompt) or ""
+                bot.captcha_param = _take_param()
+                text = bot.chat(prompt) or ""
+            # 会话里的 messages 会越攒越长，成功一次就清掉，避免上下文串味
+            try:
+                bot.messages = []
+            except Exception:
+                pass
+            return text
 
         if not stream:
             try:
