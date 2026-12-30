@@ -23,14 +23,24 @@ Koyeb 免费实例只有 512MB，原本 9 个项目各跑一个服务（Go / Bun
 | `auto` | chatgpt（匿名注册） | `chatgpt*.py` | ❌ 上游 `RemoteProtocolError`，匿名链路被断 |
 | `kilo-auto/free` | api.kilo.ai | `kilo.py` | ✅ 3s |
 | `gemini-*` | gemini.google.com | `gemini.py` + `gemini_impl/` | ✅ 10~40s（并发抢出口 + 粘住能过 Google 的 IP） |
-| `glm-*` | chat.z.ai | `glm.py` + `glm_impl.py` | ⛔ 上游要阿里云滑块 `captcha_verify_param`，默认 `ENABLE_GLM=0` |
+| `glm-*` | chat.z.ai | `glm.py` + `glm_impl.py` + `glm_captcha_node/` | ✅ 阿里云验证码用 `solver.js`（Node + happy-dom，无浏览器）解，guest 会话池轮换 |
 | `duck/*` | duck.ai | 未实现 | ⛔ 按请求下发随机混淆 JS + 图片验证码，机房 IP 直接 418，默认 `ENABLE_DUCK=0` |
 
 > 慢上游请用 `"stream": true`：非流式请求超过 85s 会被网关判超时（Cloudflare 101s 会先把连接掐掉）。
 
 
-glm / duck 不是"协议难写"，是上游加了口令式反爬：glm 需要解阿里云滑块，duck 需要过得去人机验证的出口 IP。
-两者的代码位置都留着，拿到出口/验证码通道后把开关打开即可。
+## glm 是怎么打通的（无浏览器）
+
+1. `glm_captcha_node/solver.js`（源自 GLM-ZAI-2API 的 captcha_node）在 Node + happy-dom 里
+   跑阿里云 `InitCaptchaV3 → FeiLin 设备指纹 → VerifyCaptchaV3`，输出
+   `VERIFY_PARAM=<b64>`，内容就是 z.ai 要的 `captcha_verify_param`
+   （`{certifyId, sceneId, isSign:true, securityToken}`）
+2. `app/upstreams/glm_captcha.py` 调它（优先远程解算服务 `ZAI_SOLVER_URL`，失败回落本地 node）
+3. `glm.py` 维护 guest 会话池（z.ai 的 guest 一条就废）+ 专用出口 `ZAI_PROXY`
+4. `glm_impl.py` 按 z.ai 的流式补丁协议（`edit_index`/`edit_content` + `delta_content`）拼正文，
+   并剥掉开头的 `<details>` 思考块
+
+duck 仍然关着：上游是**图片人机验证**（"选出所有含鸭子的方格"），不是协议问题。
 
 ## 接口
 
