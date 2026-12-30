@@ -86,6 +86,13 @@ def solve_param(scene: str = SCENE_ID, region: str = REGION, prefix: str = PREFI
 
     env = dict(os.environ)
     env.setdefault("NODE_OPTIONS", "--max-old-space-size=192")
+    # solver 直连（cloudauth/alicdn 都能直连，走免费代理反而更慢更不稳）
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        env.pop(k, None)
+    # CDN 磁盘缓存（构建时预热，省掉 ~850KB 静态资源下载）
+    cache_dir = os.environ.get("CAPTCHA_CDN_CACHE")
+    if cache_dir:
+        env["CAPTCHA_CDN_CACHE"] = cache_dir
 
     attempts = int(os.environ.get("ZAI_SOLVER_RETRIES", "2"))
     last = ""

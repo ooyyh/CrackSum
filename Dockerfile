@@ -3,7 +3,8 @@ FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PORT=8000 \
-    CRACKSUM_DATA=/data
+    CRACKSUM_DATA=/data \
+    CAPTCHA_CDN_CACHE=/app/glm_captcha_node/cdn-cache
 
 WORKDIR /app
 
@@ -19,10 +20,14 @@ RUN curl -fsSL https://nodejs.org/dist/v22.21.1/node-v22.21.1-linux-x64.tar.xz \
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-# ---- 验证码 solver（solver.js + happy-dom/undici）----
+# ---- 验证码 solver（solver.js + happy-dom/undici）+ 预热 CDN 缓存 ----
 COPY glm_captcha_node ./glm_captcha_node
-RUN cd glm_captcha_node && (npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund) \
-    && node -e "require('happy-dom'); console.log('happy-dom ok')"
+RUN cd glm_captcha_node \
+    && (npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund) \
+    && node -e "require('happy-dom'); console.log('happy-dom ok')" \
+    && mkdir -p cdn-cache \
+    && (node solver.js didk33e0 cn no8xfe >/dev/null 2>&1 || true) \
+    && du -sh cdn-cache 2>/dev/null || true
 
 COPY app ./app
 

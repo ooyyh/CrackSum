@@ -187,8 +187,15 @@ class GlmUpstream(Upstream):
         cid = "chatcmpl-" + uuid.uuid4().hex[:20]
         created = int(time.time())
         yield openai_chunk(cid, model, created, {"role": "assistant", "content": ""})
+        task = asyncio.ensure_future(asyncio.to_thread(run))
+        # solver 可能要几十秒；定期发空 chunk 保活，别被 Cloudflare 100s 空闲掐掉
+        while True:
+            try:
+                text = await asyncio.wait_for(asyncio.shield(task), timeout=10)
+                break
+            except asyncio.TimeoutError:
+                yield openai_chunk(cid, model, created, {"content": ""})
         try:
-            text = await asyncio.to_thread(run)
             if text:
                 step = 120
                 for i in range(0, len(text), step):
