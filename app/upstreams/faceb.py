@@ -963,7 +963,7 @@ async def start_chat_stream(model: str, content: str) -> tuple[AsyncGenerator[st
             continue
         attempts += 1
         sess = STATE["sessions"].setdefault(proxy, Session(proxy))
-        client = httpx.AsyncClient(proxy=proxy, timeout=httpx.Timeout(120.0, connect=15.0), follow_redirects=True)
+        client = httpx.AsyncClient(proxy=proxy, timeout=httpx.Timeout(75.0, connect=15.0), follow_redirects=True)
         released = False
         try:
             if sess.need_refresh or not sess.csrf or not sess.cookies:

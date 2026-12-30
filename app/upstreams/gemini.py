@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Gemini Web 匿名上游。
 
 直接用 gemini_web2api 的 Python 实现（StreamGenerate 协议）。
@@ -81,12 +81,12 @@ class GeminiUpstream(Upstream):
                 egress.POOL.mark_good(proxy)
             return text, None
         if proxy:
-            egress.POOL.mark_bad(proxy, 300)
+            egress.POOL.mark_bad(proxy, 120)
         return None, None
 
     async def _call(self, prompt: str, mode: int, think: int, extra):
         """并发抢出口：谁先出字用谁，避免串行等成 Cloudflare 504。"""
-        cands = self._candidates(3)
+        cands = self._candidates(settings.GEMINI_ATTEMPTS)
         timeout = float(settings.GEMINI_TIMEOUT)
         tasks = [asyncio.create_task(
             asyncio.to_thread(self._one, px, prompt, mode, think, extra, timeout)) for px in cands]

@@ -295,7 +295,7 @@ async def open_nomask_stream(body: dict, model: str) -> tuple[AsyncGenerator[str
             break
         attempts += 1
         sess = SESSIONS.setdefault(proxy, Session(proxy))
-        timeout = httpx.Timeout(120.0, connect=15.0)
+        timeout = httpx.Timeout(75.0, connect=15.0)
         client = httpx.AsyncClient(proxy=proxy, timeout=timeout, follow_redirects=True)
         released = False
         try:
