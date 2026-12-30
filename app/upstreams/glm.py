@@ -190,8 +190,8 @@ class GlmUpstream(Upstream):
         prompt = _flatten(messages)
         stream = bool(body.get("stream"))
 
-        GlmUpstream._attempt += 1
-        proxy = None if (GlmUpstream._attempt == 1 or not POOL.working) else POOL.pick()
+        # z.ai 对机房 IP 限流（guest 只能建一次），所以全程走出口池
+        proxy = POOL.pick()
 
         def run() -> str:
             last_err: Exception | None = None
