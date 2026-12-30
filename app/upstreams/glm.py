@@ -150,10 +150,20 @@ class GlmUpstream(Upstream):
         def run() -> str:
             last_err: Exception | None = None
             for attempt in range(2):
-                bot = _get_bot(proxy)
+                try:
+                    bot = _get_bot(proxy)
+                except Exception as e:  # noqa: BLE001
+                    # guest 会话建不起来 —— 清掉缓存再试一次
+                    _reset_bot()
+                    last_err = e
+                    continue
                 if proxy:
                     bot.session.proxies = {"http": proxy, "https": proxy}
-                bot.captcha_param = _take_param()
+                try:
+                    bot.captcha_param = _take_param()
+                except Exception as e:  # noqa: BLE001
+                    last_err = e
+                    continue
                 threading.Thread(target=_refill, daemon=True).start()
                 try:
                     text = bot.chat(prompt) or ""
@@ -166,8 +176,10 @@ class GlmUpstream(Upstream):
                     last_err = RuntimeError("zai returned empty answer")
                 except Exception as e:  # noqa: BLE001
                     last_err = e
-                # 空回复/z.ai 报错：换一个 guest 会话再来一次
-                _reset_bot()
+                    msg = str(e)
+                    # 只有会话明显失效（401/403）才重建；普通空回复保留会话
+                    if "401" in msg or "403" in msg or "guest" in msg.lower():
+                        _reset_bot()
             raise last_err or RuntimeError("glm failed")
 
         if not stream:
