@@ -100,3 +100,5 @@ DUCK_MODELS = [m.strip() for m in os.environ.get("DUCK_MODELS", "duck/claude-hai
 # --- 通用 -------------------------------------------------------------------
 UPSTREAM_RETRIES = int(os.environ.get("UPSTREAM_RETRIES", "3"))
 MAX_INFLIGHT = int(os.environ.get("MAX_INFLIGHT", "64"))
+# 非流式请求的总预算：必须小于 Cloudflare 的 101s，否则客户端只能收到 CF 的 HTML 504
+REQUEST_BUDGET_SECONDS = os.environ.get("REQUEST_BUDGET_SECONDS", "85")

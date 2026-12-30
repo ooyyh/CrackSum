@@ -86,8 +86,21 @@ async def chat(request: Request):
             "error": {"message": "no upstream enabled", "type": "server_error"}})
 
     STATS["requests"] += 1
+    stream = bool(body.get("stream"))
+    # 非流式请求必须在上游前面的 Cloudflare 101s 之前返回，
+    # 否则客户端拿到的是 CF 的 HTML 504 而不是我们的 JSON。
+    budget = float(settings.REQUEST_BUDGET_SECONDS)
     try:
-        result = await up.handle_chat(body)
+        if stream:
+            result = await up.handle_chat(body)
+        else:
+            result = await asyncio.wait_for(up.handle_chat(body), timeout=budget)
+    except asyncio.TimeoutError:
+        STATS["errors"] += 1
+        return JSONResponse(status_code=504, content={
+            "error": {"message": (f"{up.name}: upstream did not answer in {budget:.0f}s — "
+                                  "use \"stream\": true for slow free upstreams"),
+                      "type": "upstream_timeout"}})
     except UpstreamError as e:
         STATS["errors"] += 1
         return JSONResponse(status_code=e.status, content={
