@@ -75,6 +75,9 @@ CHATGPT_MODEL = os.environ.get("CHATGPT_MODEL", "gpt-anon")
 # 纯 Python 客户端能建 guest 会话，但 /api/v2/chat/completions 现在要
 # captcha_verify_param（阿里云滑块），没有解验证码就一定是空响应，所以默认关闭。
 ENABLE_GLM = os.environ.get("ENABLE_GLM", "1") == "1"
+# 远程解算服务（在 VPS 上跑 solver.js，2s/次）；留空则用镜像内的 node
+ZAI_SOLVER_URL = os.environ.get("ZAI_SOLVER_URL", "http://38.14.255.248:8033").strip()
+ZAI_SOLVER_TOKEN = os.environ.get("ZAI_SOLVER_TOKEN", "cracksum-solver-7f3a91").strip()
 GLM_MODELS = [
     m.strip()
     for m in os.environ.get("GLM_MODELS", "glm-5.4,glm-5.3-flash,glm-5.3").split(",")

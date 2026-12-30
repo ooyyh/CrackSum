@@ -25,6 +25,8 @@ from urllib.parse import quote
 
 import httpx
 
+from .. import settings
+
 log = logging.getLogger("glm-captcha")
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -76,8 +78,37 @@ def solver_ready() -> bool:
         and (SOLVER_DIR / "node_modules").exists()
 
 
+def _solve_remote(scene: str, region: str, prefix: str) -> str:
+    """先问远程解算服务（VPS 上跑 solver.js，快且稳）。"""
+    url = (os.environ.get("ZAI_SOLVER_URL") or getattr(settings, "ZAI_SOLVER_URL", "") or "").strip().rstrip("/")
+    if not url:
+        return ""
+    token = (os.environ.get("ZAI_SOLVER_TOKEN") or getattr(settings, "ZAI_SOLVER_TOKEN", "") or "").strip()
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    for attempt in range(3):
+        try:
+            with httpx.Client(timeout=float(os.environ.get("ZAI_SOLVER_HTTP_TIMEOUT", "60")),
+                              trust_env=False) as c:
+                r = c.get(f"{url}/solve", params={"scene": scene, "region": region, "prefix": prefix},
+                          headers=headers)
+            if r.status_code == 200:
+                d = r.json()
+                if d.get("param"):
+                    log.info("remote solver ok in %ss (cid=%s)", d.get("secs"),
+                             _certify_id(d["param"])[:12])
+                    return d["param"]
+            log.warning("remote solver %s (try %d): %s", r.status_code, attempt + 1, r.text[:100])
+        except Exception as e:  # noqa: BLE001
+            log.warning("remote solver failed (try %d): %s", attempt + 1, str(e)[:100])
+    return ""
+
+
 def solve_param(scene: str = SCENE_ID, region: str = REGION, prefix: str = PREFIX) -> str:
-    """跑一次 solver.js，返回 captcha_verify_param（base64）。失败重试。"""
+    """拿到 captcha_verify_param（base64）：远程服务优先，失败回落本地 node。"""
+    remote = _solve_remote(scene, region, prefix)
+    if remote:
+        return remote
+
     node = node_binary()
     if not node:
         raise RuntimeError("node not found — install node to enable glm captcha")
