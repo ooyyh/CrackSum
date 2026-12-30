@@ -32,7 +32,7 @@ SOLVER_DIR = Path(os.environ.get("ZAI_SOLVER_DIR", str(BASE_DIR / "glm_captcha_n
 SCENE_ID = os.environ.get("ZAI_CAPTCHA_SCENE", "didk33e0").strip()
 REGION = os.environ.get("ZAI_CAPTCHA_REGION", "cn").strip()
 PREFIX = os.environ.get("ZAI_CAPTCHA_PREFIX", "no8xfe").strip()
-SOLVER_TIMEOUT = float(os.environ.get("ZAI_SOLVER_TIMEOUT", "120"))
+SOLVER_TIMEOUT = float(os.environ.get("ZAI_SOLVER_TIMEOUT", "45"))
 
 # 旧的纯 Python 阿里云直连参数（保留给调试；正常走 solver）
 CAPTCHA_AK = os.environ.get("ZAI_CAPTCHA_AK", "").strip()
@@ -85,9 +85,9 @@ def solve_param(scene: str = SCENE_ID, region: str = REGION, prefix: str = PREFI
         raise RuntimeError(f"solver.js missing at {SOLVER_DIR}")
 
     env = dict(os.environ)
-    env.setdefault("NODE_OPTIONS", "--max-old-space-size=256")
+    env.setdefault("NODE_OPTIONS", "--max-old-space-size=192")
 
-    attempts = int(os.environ.get("ZAI_SOLVER_RETRIES", "3"))
+    attempts = int(os.environ.get("ZAI_SOLVER_RETRIES", "2"))
     last = ""
     for i in range(attempts):
         t0 = time.time()
