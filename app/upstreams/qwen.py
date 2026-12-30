@@ -269,12 +269,22 @@ def _events(messages: List[Dict[str, Any]]) -> Iterator[Dict[str, Any]]:
             time.sleep(1 + random.random())
             continue
         _mark_used(ident)
+        got_content = False
         try:
             for line in resp.iter_lines():
                 ev = _parse(line)
-                if ev is not None:
-                    yield ev
-            return
+                if ev is None:
+                    continue
+                for ch in ev.get("choices") or []:
+                    if (ch.get("delta") or {}).get("content"):
+                        got_content = True
+                        break
+                yield ev
+            if got_content:
+                return
+            # 什么都没吐出来：这个身份废了，换下一个
+            _kill(ident)
+            last = RuntimeError("empty qwen stream")
         finally:
             resp.close()
     raise last or RuntimeError("upstream unavailable")
