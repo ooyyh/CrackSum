@@ -86,6 +86,8 @@ KILO_MODELS = [m.strip() for m in os.environ.get("KILO_MODELS", "kilo-auto/free"
 KILO_KEY = os.environ.get("KILO_KEY", "").strip()
 
 ENABLE_GEMINI = os.environ.get("ENABLE_GEMINI", "1") == "1"
+# 单次出口尝试的超时；并发抢 3 条出口，整体预算 ~= 这个值 + 15s
+GEMINI_TIMEOUT = os.environ.get("GEMINI_TIMEOUT", "35")
 
 # --- duck（duck.ai）--------------------------------------------------------
 # 上游改成按请求随机下发混淆 JS 挑战 + 图片验证码，机房 IP 直接 418，

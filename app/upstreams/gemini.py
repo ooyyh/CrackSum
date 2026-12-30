@@ -68,25 +68,46 @@ class GeminiUpstream(Upstream):
             out = [None]
         return out
 
-    def _call(self, prompt: str, mode: int, think: int, extra):
-        """按候选出口依次尝试，返回 (text, proxy)。"""
-        last_err: Optional[Exception] = None
-        for proxy in self._candidates(3):
-            _bind_proxy(proxy)
-            try:
-                text = g.generate(prompt, mode, think, None, extra)
-            except Exception as e:  # noqa: BLE001
-                last_err = e
-                if proxy:
-                    egress.POOL.mark_bad(proxy, 120)
-                continue
-            if text:
-                if proxy:
-                    egress.POOL.mark_good(proxy)
-                return text, proxy
-            # 空响应 = 上游拒答（1007 之类），换出口
+    def _one(self, proxy: Optional[str], prompt: str, mode: int, think: int, extra,
+             timeout: float):
+        try:
+            text = g.generate(prompt, mode, think, None, extra, proxy=proxy, timeout=timeout)
+        except Exception as e:  # noqa: BLE001
             if proxy:
-                egress.POOL.mark_bad(proxy, 300)
+                egress.POOL.mark_bad(proxy, 180)
+            return None, e
+        if text:
+            if proxy:
+                egress.POOL.mark_good(proxy)
+            return text, None
+        if proxy:
+            egress.POOL.mark_bad(proxy, 300)
+        return None, None
+
+    async def _call(self, prompt: str, mode: int, think: int, extra):
+        """并发抢出口：谁先出字用谁，避免串行等成 Cloudflare 504。"""
+        cands = self._candidates(3)
+        timeout = float(settings.GEMINI_TIMEOUT)
+        tasks = [asyncio.create_task(
+            asyncio.to_thread(self._one, px, prompt, mode, think, extra, timeout)) for px in cands]
+        last_err: Optional[Exception] = None
+        try:
+            for fut in asyncio.as_completed(tasks, timeout=timeout + 15):
+                try:
+                    text, err = await fut
+                except Exception as e:  # noqa: BLE001
+                    last_err = e
+                    continue
+                if text:
+                    return text, None
+                if err is not None:
+                    last_err = err
+        except asyncio.TimeoutError:
+            last_err = last_err or TimeoutError("gemini: egress budget exhausted")
+        finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
         if last_err is not None:
             raise UpstreamError(f"gemini: {type(last_err).__name__}: {str(last_err)[:200]}")
         raise UpstreamError("gemini: all egress attempts returned empty")
@@ -103,7 +124,7 @@ class GeminiUpstream(Upstream):
 
         prompt = _flatten(messages)
         if not body.get("stream"):
-            text, _px = await asyncio.to_thread(self._call, prompt, mode, think, extra)
+            text, _px = await self._call(prompt, mode, think, extra)
             return new_completion(model_name, text)
         return self._stream(model_name, prompt, mode, think, extra)
 
@@ -112,7 +133,7 @@ class GeminiUpstream(Upstream):
         created = int(time.time())
         yield openai_chunk(cid, model_name, created, {"role": "assistant", "content": ""})
         try:
-            text, _px = await asyncio.to_thread(self._call, prompt, mode, think, extra)
+            text, _px = await self._call(prompt, mode, think, extra)
             step = 160
             for i in range(0, len(text), step):
                 yield openai_chunk(cid, model_name, created, {"content": text[i:i + step]})
