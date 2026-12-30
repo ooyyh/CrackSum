@@ -23,29 +23,54 @@ class EgressPool:
         self.candidates: List[str] = []
         self.working: List[str] = []
         self.bad: Dict[str, float] = {}
+        # 每个上游各自"验证过好使"的出口（tag -> proxy 列表，新的在前）
+        self.winners: Dict[str, List[str]] = {}
         self.last_refresh = 0.0
         self.refreshing = False
         self._lock = asyncio.Lock()
 
     # ---------------- 选择 ----------------
-    def pick(self) -> Optional[str]:
-        """返回一个可用出口；None = 直连。"""
+    def _alive(self) -> List[str]:
         now = time.time()
-        with_ok = [p for p in self.working if now >= self.bad.get(p, 0)]
-        if not with_ok:
+        return [p for p in self.working if now >= self.bad.get(p, 0)]
+
+    def pick(self, tag: str = "") -> Optional[str]:
+        """返回一个可用出口；None = 直连。
+
+        tag 为空 = 通用池；带 tag 时优先返回该上游之前跑通过的出口，
+        这样遇到"只有少数免费代理能连某家"的情况能很快收敛。
+        """
+        alive = self._alive()
+        if not alive:
             return None
+        if tag:
+            keep = set(alive)
+            good = [p for p in self.winners.get(tag, []) if p in keep]
+            if good:
+                return random.choice(good[:4])
         # 优先选没被标记过的
-        fresh = [p for p in with_ok if p not in self.bad]
-        pool = fresh or with_ok
-        return random.choice(pool)
+        fresh = [p for p in alive if p not in self.bad]
+        return random.choice(fresh or alive)
 
-    def mark_bad(self, proxy: Optional[str], seconds: int = 900) -> None:
-        if proxy:
-            self.bad[proxy] = time.time() + seconds
+    def mark_bad(self, proxy: Optional[str], seconds: int = 900, tag: str = "") -> None:
+        if not proxy:
+            return
+        self.bad[proxy] = time.time() + seconds
+        if tag:
+            w = self.winners.get(tag)
+            if w and proxy in w:
+                w.remove(proxy)
 
-    def mark_good(self, proxy: Optional[str]) -> None:
-        if proxy:
-            self.bad.pop(proxy, None)
+    def mark_good(self, proxy: Optional[str], tag: str = "") -> None:
+        if not proxy:
+            return
+        self.bad.pop(proxy, None)
+        if tag:
+            w = self.winners.setdefault(tag, [])
+            if proxy in w:
+                w.remove(proxy)
+            w.insert(0, proxy)
+            del w[8:]
 
     def stats(self) -> dict:
         now = time.time()
@@ -55,6 +80,7 @@ class EgressPool:
             "alive": len(alive),
             "banned": len([p for p in self.working if now < self.bad.get(p, 0)]),
             "last_refresh": int(self.last_refresh),
+            "winners": {k: len(v) for k, v in self.winners.items()},
         }
 
     # ---------------- 刷新 ----------------
@@ -141,6 +167,29 @@ class EgressPool:
 
 
 POOL = EgressPool()
+
+
+class ScopedPool:
+    """某个上游专用的出口视图：同一个池子，只是记住"这家好使"的代理。"""
+
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
+
+    def pick(self) -> Optional[str]:
+        return POOL.pick(self.tag)
+
+    def mark_good(self, proxy: Optional[str]) -> None:
+        POOL.mark_good(proxy, self.tag)
+
+    def mark_bad(self, proxy: Optional[str], seconds: int = 900) -> None:
+        POOL.mark_bad(proxy, seconds, self.tag)
+
+    def __getattr__(self, item):
+        return getattr(POOL, item)
+
+
+def pool_for(tag: str) -> ScopedPool:
+    return ScopedPool(tag)
 
 
 def proxies_for(proxy: Optional[str]) -> Optional[dict]:

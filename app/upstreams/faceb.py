@@ -14,6 +14,9 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 import httpx
 
 from .. import egress, settings
+from ..egress import pool_for
+
+POOL = pool_for("faceb")
 from .base import Upstream, UpstreamError as BaseUpstreamError
 
 log = logging.getLogger("faceb")
@@ -956,7 +959,7 @@ async def start_chat_stream(model: str, content: str) -> tuple[AsyncGenerator[st
     last_err = "no proxy available"
     attempts = 0
     while attempts < MAX_ATTEMPTS:
-        proxy = egress.POOL.pick()
+        proxy = POOL.pick()
         if proxy is None:
             await asyncio.sleep(0.4)
             attempts += 1
@@ -968,7 +971,7 @@ async def start_chat_stream(model: str, content: str) -> tuple[AsyncGenerator[st
         try:
             if sess.need_refresh or not sess.csrf or not sess.cookies:
                 if not await sess.refresh(client):
-                    egress.POOL.mark_bad(proxy, 60)
+                    POOL.mark_bad(proxy, 60)
                     released = True
                     await client.aclose()
                     last_err = "page fetch failed"
@@ -994,16 +997,16 @@ async def start_chat_stream(model: str, content: str) -> tuple[AsyncGenerator[st
                     j = {}
                 msg = str(j.get("message") or j.get("error") or raw[:160])
                 if status == 402:
-                    egress.POOL.mark_good(proxy)
+                    POOL.mark_good(proxy)
                     released = True
                     raise UpstreamError(msg, status=402)
                 if status in (401, 403, 419):
                     sess.need_refresh = True
-                    egress.POOL.mark_bad(proxy, 120)
+                    POOL.mark_bad(proxy, 120)
                     released = True
                     last_err = f"HTTP {status}: {msg[:120]}"
                     continue
-                egress.POOL.mark_bad(proxy, 120)
+                POOL.mark_bad(proxy, 120)
                 released = True
                 last_err = f"HTTP {status}: {msg[:160]}"
                 continue
@@ -1028,7 +1031,7 @@ async def start_chat_stream(model: str, content: str) -> tuple[AsyncGenerator[st
             raise
         except Exception as e:  # noqa: BLE001
             if not released:
-                egress.POOL.mark_bad(proxy, 60)
+                POOL.mark_bad(proxy, 60)
             try:
                 await client.aclose()
             except Exception:
@@ -1115,15 +1118,15 @@ class FacebUpstream(Upstream):
                         stream_err = str(j.get("message") or j)
                         break
             except Exception as e:  # noqa: BLE001
-                egress.POOL.mark_bad(proxy, 60)
+                POOL.mark_bad(proxy, 60)
                 raise BaseUpstreamError(f"{type(e).__name__}: {str(e)[:160]}")
             if stream_err:
-                egress.POOL.mark_bad(proxy, 60)
+                POOL.mark_bad(proxy, 60)
                 raise BaseUpstreamError(stream_err, 502)
             if not got_done and not content:
-                egress.POOL.mark_bad(proxy, 60)
+                POOL.mark_bad(proxy, 60)
                 raise BaseUpstreamError("upstream stream ended early")
-            egress.POOL.mark_good(proxy)
+            POOL.mark_good(proxy)
             finish = "stop"
             tool_calls = []
             if has_tools:
@@ -1159,10 +1162,10 @@ class FacebUpstream(Upstream):
                 elif e == "error":
                     yield "data: " + json.dumps({"error": {
                         "message": str(j.get("message") or j), "type": "api_error"}}) + "\n\n"
-                    egress.POOL.mark_bad(proxy, 60)
+                    POOL.mark_bad(proxy, 60)
                     yield "data: [DONE]\n\n"
                     return
-            egress.POOL.mark_good(proxy)
+            POOL.mark_good(proxy)
             if has_tools:
                 clean, tool_calls = parse_tool_calls(content, tools)
                 if clean:

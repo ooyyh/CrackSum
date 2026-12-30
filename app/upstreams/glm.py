@@ -15,6 +15,9 @@ import uuid
 from typing import Any, AsyncIterator, Dict, List
 
 from .. import egress, settings
+from ..egress import pool_for
+
+POOL = pool_for("glm")
 from .base import Upstream, UpstreamError, new_completion, openai_chunk, openai_done, text_of
 
 from .glm_impl import ZChat
@@ -79,7 +82,7 @@ class GlmUpstream(Upstream):
         return model.startswith("glm")
 
     def _prepare(self) -> str:
-        proxy = egress.POOL.pick()
+        proxy = POOL.pick()
         try:
             import requests
             # glm_impl 用的是模块级 requests，靠 Session 挂代理
@@ -97,7 +100,7 @@ class GlmUpstream(Upstream):
         stream = bool(body.get("stream"))
 
         GlmUpstream._attempt += 1
-        proxy = None if (GlmUpstream._attempt == 1 or not egress.POOL.working) else egress.POOL.pick()
+        proxy = None if (GlmUpstream._attempt == 1 or not POOL.working) else POOL.pick()
 
         def run() -> str:
             bot = _get_bot(proxy)

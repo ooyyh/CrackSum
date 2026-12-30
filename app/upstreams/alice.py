@@ -18,6 +18,9 @@ import uuid
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from .. import egress, settings
+from ..egress import pool_for
+
+POOL = pool_for("alice")
 from .alice_ws import Alice
 from .base import Upstream, UpstreamError, new_completion, openai_chunk, openai_done, text_of
 
@@ -499,11 +502,11 @@ async def execute(prompt: str, session_key: Optional[str], fallback_prompt: str,
                 await on_text(delta, full, is_final)
 
         for attempt in range(MAX_ATTEMPTS):
-            proxy = egress.POOL.pick()
+            proxy = POOL.pick()
             if proxy is None:
                 break
             r = await _try_one(prompt, proxy, on_text=(wrapped if on_text else None))
-            (egress.POOL.mark_good(proxy) if r.get("ok") else egress.POOL.mark_bad(proxy))
+            (POOL.mark_good(proxy) if r.get("ok") else POOL.mark_bad(proxy))
             if r.get("ok"):
                 if session_key:
                     sess = Session(r["alice"], r.get("proxy"))
@@ -542,7 +545,7 @@ async def execute(prompt: str, session_key: Optional[str], fallback_prompt: str,
 async def _startup():
     asyncio.create_task(_session_reaper())
     log.info("alice ready (model=%s, pool=%d)",
-             MODEL, len(egress.POOL.working))
+             MODEL, len(POOL.working))
 
 
 async def _shutdown():

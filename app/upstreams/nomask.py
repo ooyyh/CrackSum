@@ -18,6 +18,9 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 import httpx
 
 from .. import egress, settings
+from ..egress import pool_for
+
+POOL = pool_for("nomask")
 from .base import Upstream, UpstreamError as BaseUpstreamError
 
 log = logging.getLogger("nomask")
@@ -290,7 +293,7 @@ async def open_nomask_stream(body: dict, model: str) -> tuple[AsyncGenerator[str
     last_err = "no proxy available"
     attempts = 0
     while attempts < MAX_ATTEMPTS:
-        proxy = egress.POOL.pick()
+        proxy = POOL.pick()
         if proxy is None:
             break
         attempts += 1
@@ -301,12 +304,12 @@ async def open_nomask_stream(body: dict, model: str) -> tuple[AsyncGenerator[str
         try:
             ok = await sess.ensure(client)
             if not ok:
-                egress.POOL.mark_bad(proxy, int(COOLDOWN_FAIL))
+                POOL.mark_bad(proxy, int(COOLDOWN_FAIL))
                 released = True
                 last_err = "page fetch failed"
                 continue
             if sess.remaining is not None and sess.remaining <= 0:
-                egress.POOL.mark_bad(proxy, 3600)
+                POOL.mark_bad(proxy, 3600)
                 released = True
                 last_err = "daily limit exhausted"
                 continue
@@ -332,13 +335,13 @@ async def open_nomask_stream(body: dict, model: str) -> tuple[AsyncGenerator[str
                 err = str(j.get("error") or "")
                 if status == 429 and err == "guest_daily_limit_exceeded":
                     await client.aclose()
-                    egress.POOL.mark_bad(proxy, 3600)
+                    POOL.mark_bad(proxy, 3600)
                     released = True
                     last_err = "daily limit exhausted"
                     continue
                 if status == 429 and err == "guest_requests_too_fast":
                     await client.aclose()
-                    egress.POOL.mark_bad(proxy, int(COOLDOWN_RATE_LIMIT))
+                    POOL.mark_bad(proxy, int(COOLDOWN_RATE_LIMIT))
                     released = True
                     last_err = "too fast"
                     continue
@@ -348,7 +351,7 @@ async def open_nomask_stream(body: dict, model: str) -> tuple[AsyncGenerator[str
                 except Exception:
                     pass
                 await client.aclose()
-                egress.POOL.mark_bad(proxy, 3)
+                POOL.mark_bad(proxy, 3)
                 released = True
                 msg = str(j.get("message") or raw[:200]) if isinstance(j, dict) else raw[:200]
                 last_err = f"HTTP {status}: {err or msg}"
@@ -371,7 +374,7 @@ async def open_nomask_stream(body: dict, model: str) -> tuple[AsyncGenerator[str
             return lines(), sess, proxy
         except Exception as e:  # noqa: BLE001
             if not released:
-                egress.POOL.mark_bad(proxy, int(COOLDOWN_FAIL))
+                POOL.mark_bad(proxy, int(COOLDOWN_FAIL))
             try:
                 await client.aclose()
             except Exception:
@@ -385,11 +388,11 @@ def finish_session(sess: Session, proxy: str, remaining: Optional[int],
                    cooldown: float = COOLDOWN_AFTER_USE) -> None:
     if proxy:
         if remaining is not None and remaining <= 0:
-            egress.POOL.mark_bad(proxy, 3600)
+            POOL.mark_bad(proxy, 3600)
         elif cooldown > COOLDOWN_AFTER_USE:
-            egress.POOL.mark_bad(proxy, int(cooldown))
+            POOL.mark_bad(proxy, int(cooldown))
         else:
-            egress.POOL.mark_good(proxy)
+            POOL.mark_good(proxy)
 
 
 def normalize_model(requested: str) -> str:

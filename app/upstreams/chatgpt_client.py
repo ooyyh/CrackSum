@@ -8,6 +8,9 @@ from typing import AsyncGenerator, Optional
 import httpx
 
 from . import auth
+from ..egress import pool_for
+
+POOL = pool_for("chatgpt")
 
 # ---------------------------------------------------------------------------
 # Image storage: downloaded locally so URLs don't expire and need no auth.
@@ -158,7 +161,7 @@ def _load_proxy_list() -> list:
 def _next_proxy() -> Optional[str]:
     """出口统一走 app.egress.POOL（全局唯一）。"""
     from .. import egress
-    p = egress.POOL.pick()
+    p = POOL.pick()
     _log(f"egress proxy {p}")
     return p
 

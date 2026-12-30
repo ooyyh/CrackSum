@@ -20,6 +20,9 @@ from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 import requests
 
 from .. import egress, settings
+from ..egress import pool_for
+
+POOL = pool_for("qwen")
 from .base import Upstream, UpstreamError, new_completion, text_of
 
 log = logging.getLogger("qwen")
@@ -180,7 +183,7 @@ def _open(ident: Identity, text: str) -> requests.Response:
         if attempt == 0 and settings.QWEN_ALLOW_DIRECT:
             proxy = None
         else:
-            proxy = egress.POOL.pick()
+            proxy = POOL.pick()
         sess = requests.Session()
         sess.trust_env = False
         px = egress.proxies_for(proxy)
@@ -194,7 +197,7 @@ def _open(ident: Identity, text: str) -> requests.Response:
                           data=json.dumps({"chat_mode": "normal", "project_id": None}),
                           timeout=(6, 20))
             if r.status_code in (419, 403, 429):
-                egress.POOL.mark_bad(proxy)
+                POOL.mark_bad(proxy)
                 last = _Throttled(f"new {r.status_code}")
                 continue
             j = r.json()
@@ -215,7 +218,7 @@ def _open(ident: Identity, text: str) -> requests.Response:
                           timeout=(8, settings.QWEN_TIMEOUT), stream=True)
             if r.status_code in (419, 403, 429):
                 r.close()
-                egress.POOL.mark_bad(proxy)
+                POOL.mark_bad(proxy)
                 last = _Throttled(f"chat {r.status_code}")
                 continue
             if r.status_code != 200:
@@ -223,7 +226,7 @@ def _open(ident: Identity, text: str) -> requests.Response:
                 r.close()
                 last = RuntimeError(f"chat {r.status_code}: {t}")
                 continue
-            egress.POOL.mark_good(proxy)
+            POOL.mark_good(proxy)
             return r
         except (_Throttled, _QuotaDone):
             raise
