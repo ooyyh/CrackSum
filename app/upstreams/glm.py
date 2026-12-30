@@ -88,16 +88,8 @@ def _flatten(messages: List[Dict[str, Any]]) -> str:
 
 
 def _apply_proxy(proxy: str | None) -> None:
-    """glm_impl 用模块级 requests，靠环境变量把出口挂上。"""
-    import os
-    if proxy:
-        os.environ["HTTP_PROXY"] = proxy
-        os.environ["HTTPS_PROXY"] = proxy
-        os.environ["http_proxy"] = proxy
-        os.environ["https_proxy"] = proxy
-    else:
-        for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
-            os.environ.pop(k, None)
+    """不要动全局 env（会污染别的上游）；出口只挂在 bot.session 上。"""
+    return None
 
 
 def _get_bot(proxy: str | None = None) -> ZChat:
@@ -123,7 +115,6 @@ def _reset_bot() -> None:
 
 
 def _new_bot(proxy: str | None) -> ZChat:
-    _apply_proxy(proxy)
     bot = ZChat()
     if proxy:
         bot.session.proxies = {"http": proxy, "https": proxy}
@@ -190,8 +181,8 @@ class GlmUpstream(Upstream):
         prompt = _flatten(messages)
         stream = bool(body.get("stream"))
 
-        # z.ai 对机房 IP 限流（guest 只能建一次），所以全程走出口池
-        proxy = POOL.pick()
+        # z.ai 对机房 IP 限流（guest 只能建一次）：优先用专用出口，其次池子
+        proxy = (settings.ZAI_PROXY or POOL.pick()) if settings.ZAI_PROXY else POOL.pick()
 
         def run() -> str:
             last_err: Exception | None = None
