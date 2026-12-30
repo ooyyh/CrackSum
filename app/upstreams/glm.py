@@ -188,6 +188,8 @@ class GlmUpstream(Upstream):
         created = int(time.time())
         yield openai_chunk(cid, model, created, {"role": "assistant", "content": ""})
         task = asyncio.ensure_future(asyncio.to_thread(run))
+        text = ""
+        err = ""
         # solver 可能要几十秒；定期发空 chunk 保活，别被 Cloudflare 100s 空闲掐掉
         while True:
             try:
@@ -195,15 +197,18 @@ class GlmUpstream(Upstream):
                 break
             except asyncio.TimeoutError:
                 yield openai_chunk(cid, model, created, {"content": ""})
+            except Exception as e:  # noqa: BLE001
+                err = f"{type(e).__name__}: {str(e)[:160]}"
+                break
         try:
-            if text:
+            if err:
+                yield "data: " + json.dumps({"error": {
+                    "message": f"glm: {err}", "type": "upstream_error"}},
+                    ensure_ascii=False) + "\n\n"
+            elif text:
                 step = 120
                 for i in range(0, len(text), step):
                     yield openai_chunk(cid, model, created, {"content": text[i:i + step]})
-        except Exception as e:  # noqa: BLE001
-            yield "data: " + json.dumps({"error": {
-                "message": f"glm: {type(e).__name__}: {str(e)[:160]}",
-                "type": "upstream_error"}}, ensure_ascii=False) + "\n\n"
         finally:
             yield openai_chunk(cid, model, created, {}, "stop")
             yield openai_done()
