@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Gemini Web 匿名上游。
 
 直接用 gemini_web2api 的 Python 实现（StreamGenerate 协议）。
