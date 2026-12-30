@@ -27,6 +27,12 @@ log = logging.getLogger("glm")
 BOT: ZChat | None = None
 BOT_LOCK = threading.Lock()
 
+# z.ai 的 guest 一条就废，所以用会话池：现取现用，后台补
+BOTS: List[ZChat] = []
+BOTS_LOCK = threading.Lock()
+BOT_POOL = int(__import__("os").environ.get("ZAI_GUEST_POOL", "3"))
+_bot_refilling = False
+
 # --- captcha_verify_param 池子 -------------------------------------------------
 # 每次请求要一个新的 param（solver.js 一次几秒），所以用后台线程预取，
 # 请求直接取现成的；取完立刻补一个。
@@ -116,6 +122,46 @@ def _reset_bot() -> None:
         BOT = None
 
 
+def _new_bot(proxy: str | None) -> ZChat:
+    _apply_proxy(proxy)
+    bot = ZChat()
+    if proxy:
+        bot.session.proxies = {"http": proxy, "https": proxy}
+    bot.initialize()
+    if not getattr(bot, "user_id", None):
+        raise UpstreamError("glm: guest init failed", 502)
+    return bot
+
+
+def _take_bot(proxy: str | None) -> ZChat:
+    with BOTS_LOCK:
+        if BOTS:
+            return BOTS.pop(0)
+    return _new_bot(proxy)
+
+
+def _refill_bots(proxy: str | None) -> None:
+    global _bot_refilling
+    with BOTS_LOCK:
+        if _bot_refilling:
+            return
+        need = BOT_POOL - len(BOTS)
+        _bot_refilling = True
+    try:
+        while need > 0:
+            try:
+                b = _new_bot(proxy)
+            except Exception as e:  # noqa: BLE001
+                log.warning("glm guest prefetch failed: %s", str(e)[:100])
+                break
+            with BOTS_LOCK:
+                BOTS.append(b)
+            need -= 1
+    finally:
+        with BOTS_LOCK:
+            _bot_refilling = False
+
+
 class GlmUpstream(Upstream):
     _attempt = 0
     name = "glm"
@@ -151,35 +197,25 @@ class GlmUpstream(Upstream):
             last_err: Exception | None = None
             for attempt in range(2):
                 try:
-                    bot = _get_bot(proxy)
+                    bot = _take_bot(proxy)
                 except Exception as e:  # noqa: BLE001
-                    # guest 会话建不起来 —— 清掉缓存再试一次
-                    _reset_bot()
                     last_err = e
                     continue
-                if proxy:
-                    bot.session.proxies = {"http": proxy, "https": proxy}
+                # 后台补一个
+                threading.Thread(target=_refill_bots, args=(proxy,), daemon=True).start()
                 try:
                     bot.captcha_param = _take_param()
                 except Exception as e:  # noqa: BLE001
                     last_err = e
                     continue
-                threading.Thread(target=_refill, daemon=True).start()
                 try:
                     text = bot.chat(prompt) or ""
-                    try:
-                        bot.messages = []
-                    except Exception:
-                        pass
                     if text.strip():
                         return text
                     last_err = RuntimeError("zai returned empty answer")
                 except Exception as e:  # noqa: BLE001
                     last_err = e
-                    msg = str(e)
-                    # 只有会话明显失效（401/403）才重建；普通空回复保留会话
-                    if "401" in msg or "403" in msg or "guest" in msg.lower():
-                        _reset_bot()
+                # guest 会话用完即弃（下一个请求换新 guest）
             raise last_err or RuntimeError("glm failed")
 
         if not stream:
