@@ -1,5 +1,6 @@
 import requests
 import json
+import os
 import time
 import uuid
 import base64
@@ -70,6 +71,8 @@ class ZChat:
         self.session = requests.Session()
         self.token = ""
         self.user_id = ""
+        # 有效的 deviceToken（SG_WEB#... 的 base64）；为空则跳过验证码
+        self.device_token = os.environ.get("ZAI_DEVICE_TOKEN", "").strip()
         self.chat_id = str(uuid.uuid4())
         self.messages = []
         self.model = "glm-5.3-flash"
@@ -167,6 +170,18 @@ class ZChat:
                 "tags_generation": True
             }
         }
+
+        # 有 deviceToken 就跑一遍纯协议的阿里云滑块（glm_captcha），
+        # 拿到 captcha_verify_param；没有就照常发，让上游报 FRONTEND_CAPTCHA_REQUIRED。
+        token = self.device_token or ""
+        if token:
+            try:
+                from .glm_captcha import captcha_payload
+                param, cap_err = captcha_payload(token)
+                if param:
+                    payload["captcha_verify_param"] = param
+            except Exception:
+                pass
 
         full_assistant_content = ""
         
