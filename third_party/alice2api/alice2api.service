@@ -1,0 +1,18 @@
+[Unit]
+Description=alice2api - OpenAI-compatible Yandex Alice anonymous bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/alice2api
+EnvironmentFile=/opt/alice2api/.env
+ExecStart=/opt/alice2api/.venv/bin/python -W ignore /opt/alice2api/alice2api.py
+Restart=always
+RestartSec=5
+SuccessExitStatus=143
+StandardOutput=append:/var/log/alice2api.log
+StandardError=append:/var/log/alice2api.log
+
+[Install]
+WantedBy=multi-user.target

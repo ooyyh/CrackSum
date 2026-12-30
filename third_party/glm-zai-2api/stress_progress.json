@@ -1,0 +1,15 @@
+{
+  "done": 20,
+  "total": 1000,
+  "ok": 20,
+  "fail": 0,
+  "elapsed_s": 280.3,
+  "rate_per_min": 4.28,
+  "eta_min": 228.9,
+  "p50_s": 129.3,
+  "p95_s": 180.3,
+  "status_counts": {
+    "200": 20
+  },
+  "top_errors": []
+}

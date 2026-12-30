@@ -1,0 +1,1 @@
+{"id":"chatcmpl-56391f73dd0c10a8d65e61e276dac860","object":"chat.completion","created":1798025954,"model":"glm-5.3-flash","choices":[{"index":0,"message":{"role":"assistant","content":"Hi!","reasoning_content":"The user wants me to say hi in one word. Simple request, no tools needed."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}

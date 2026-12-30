@@ -1,0 +1,352 @@
+"""Qwen Studio（ai.qwenlm.chat.android）匿名协议。
+
+协议要点（从 App 逆向 + 实测得出）：
+  GET  /                          -> acw_tc / x-ap cookie
+  POST /api/v2/chats/new          {"chat_mode":"normal","project_id":null}
+  POST /api/v2/chat/completions?chat_id=..   只带 1 条 message，stream 必须 true
+请求头必须有 x-mini-wua（SecurityGuard 设备签名），身份池由管理端注入。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import random
+import string
+import threading
+import time
+import uuid
+from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
+
+import requests
+
+from .. import egress, settings
+from .base import Upstream, UpstreamError, new_completion, text_of
+
+log = logging.getLogger("qwen")
+
+LOCK = threading.RLock()
+
+
+class Identity:
+    __slots__ = ("umid", "wua", "ua", "used", "dead")
+
+    def __init__(self, umid: str, wua: str, ua: str = "", used: int = 0) -> None:
+        self.umid = umid
+        self.wua = wua
+        self.ua = ua or settings.QWEN_UA
+        self.used = used
+        self.dead = used >= settings.QWEN_MSGS_PER_ID
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"umid": self.umid, "wua": self.wua, "ua": self.ua,
+                "used": self.used, "dead": self.dead}
+
+
+IDENTS: List[Identity] = []
+_DIRTY = False
+
+
+def _load() -> None:
+    f = settings.QWEN_IDENT_FILE
+    if not f.exists():
+        return
+    seen = set()
+    for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        umid, wua = d.get("umid", ""), d.get("wua", "")
+        if not umid.startswith("ai") or len(wua) < 100 or umid in seen:
+            continue
+        IDENTS.append(Identity(umid, wua, d.get("ua", ""), int(d.get("used") or 0)))
+        seen.add(umid)
+
+
+def _save() -> None:
+    try:
+        f = settings.QWEN_IDENT_FILE
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text("\n".join(json.dumps(i.to_dict(), ensure_ascii=False) for i in IDENTS) + "\n",
+                       encoding="utf-8")
+        tmp.replace(f)
+    except Exception:
+        pass
+
+
+def _flusher() -> None:
+    global _DIRTY
+    while True:
+        time.sleep(3)
+        if _DIRTY:
+            with LOCK:
+                _save()
+                _DIRTY = False
+
+
+def add_identities(items: List[Dict[str, Any]]) -> int:
+    global _DIRTY
+    added = 0
+    with LOCK:
+        seen = {i.umid for i in IDENTS}
+        for d in items:
+            umid, wua = (d.get("umid") or "").strip(), (d.get("wua") or "").strip()
+            if not umid.startswith("ai") or len(wua) < 100 or umid in seen:
+                continue
+            IDENTS.append(Identity(umid, wua, d.get("ua", "")))
+            seen.add(umid)
+            added += 1
+        _save()
+        _DIRTY = False
+    return added
+
+
+def quota_left() -> int:
+    with LOCK:
+        return sum(max(0, settings.QWEN_MSGS_PER_ID - i.used) for i in IDENTS if not i.dead)
+
+
+def _pick() -> Optional[Identity]:
+    with LOCK:
+        for i in IDENTS:
+            if not i.dead and i.used < settings.QWEN_MSGS_PER_ID:
+                return i
+    return None
+
+
+def _mark_used(ident: Identity) -> None:
+    global _DIRTY
+    with LOCK:
+        ident.used += 1
+        if ident.used >= settings.QWEN_MSGS_PER_ID:
+            ident.dead = True
+        _DIRTY = True
+
+
+def _kill(ident: Identity) -> None:
+    global _DIRTY
+    with LOCK:
+        ident.dead = True
+        ident.used = max(ident.used, settings.QWEN_MSGS_PER_ID)
+        _DIRTY = True
+
+
+def _headers(ident: Identity) -> Dict[str, str]:
+    return {
+        "User-Agent": ident.ua,
+        "x-device-id": ident.umid,
+        "x-utdid": "".join(random.choice(string.ascii_letters + string.digits) for _ in range(24)),
+        "x-appkey": settings.QWEN_APPKEY,
+        "x-app-ver": settings.QWEN_APPVER,
+        "x-mini-wua": ident.wua,
+        "x-request-id": str(uuid.uuid4()),
+        "source": "app",
+        "Accept-Language": "zh-CN",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+
+def _msg(text: str) -> List[Dict[str, Any]]:
+    return [{"chat_type": "t2t", "content": text, "role": "user",
+             "timestamp": int(time.time()), "models": [settings.QWEN_MODEL],
+             "files": [], "childrenIds": [], "user_action": "chat"}]
+
+
+def _flatten(messages: List[Dict[str, Any]]) -> str:
+    names = {"system": "System", "user": "User", "assistant": "Assistant"}
+    parts = [f"{names.get(str(m.get('role')).lower(), 'User')}: {text_of(m.get('content'))}"
+             for m in messages]
+    parts.append("Assistant:")
+    return "\n\n".join(parts)
+
+
+class _Throttled(Exception):
+    pass
+
+
+class _QuotaDone(Exception):
+    pass
+
+
+def _open(ident: Identity, text: str) -> requests.Response:
+    """开一条 SSE：先直连（云主机 IP 通常干净），再轮换出口池。"""
+    last: Optional[Exception] = None
+    tries = max(2, settings.UPSTREAM_RETRIES * 2)
+    for attempt in range(tries):
+        if attempt == 0 and settings.QWEN_ALLOW_DIRECT:
+            proxy = None
+        else:
+            proxy = egress.POOL.pick()
+        sess = requests.Session()
+        sess.trust_env = False
+        px = egress.proxies_for(proxy)
+        if px:
+            sess.proxies = px
+        h = _headers(ident)
+        try:
+            r = sess.get("https://chat.qwen.ai/", headers=h, timeout=(6, 12), stream=True)
+            r.close()
+            r = sess.post("https://chat.qwen.ai/api/v2/chats/new", headers=h,
+                          data=json.dumps({"chat_mode": "normal", "project_id": None}),
+                          timeout=(6, 20))
+            if r.status_code in (419, 403, 429):
+                egress.POOL.mark_bad(proxy)
+                last = _Throttled(f"new {r.status_code}")
+                continue
+            j = r.json()
+            if not j.get("success"):
+                blob = json.dumps(j, ensure_ascii=False)
+                if "RateLimited" in blob:
+                    raise _QuotaDone(blob[:160])
+                if "Unauthorized" in blob:
+                    raise _QuotaDone(blob[:160])
+                last = RuntimeError(blob[:160])
+                continue
+            cid = j["data"]["id"]
+            body = {"stream": True, "incremental_output": True, "chat_id": cid,
+                    "chat_mode": "normal", "model": settings.QWEN_MODEL,
+                    "messages": _msg(text), "timestamp": int(time.time())}
+            r = sess.post(f"https://chat.qwen.ai/api/v2/chat/completions?chat_id={cid}",
+                          headers=h, data=json.dumps(body, ensure_ascii=False),
+                          timeout=(8, settings.QWEN_TIMEOUT), stream=True)
+            if r.status_code in (419, 403, 429):
+                r.close()
+                egress.POOL.mark_bad(proxy)
+                last = _Throttled(f"chat {r.status_code}")
+                continue
+            if r.status_code != 200:
+                t = r.text[:160]
+                r.close()
+                last = RuntimeError(f"chat {r.status_code}: {t}")
+                continue
+            egress.POOL.mark_good(proxy)
+            return r
+        except (_Throttled, _QuotaDone):
+            raise
+        except Exception as e:
+            last = e
+    if isinstance(last, _QuotaDone):
+        raise last
+    raise _Throttled(str(last or "no egress"))
+
+
+def _parse(line: bytes) -> Optional[Dict[str, Any]]:
+    if not line:
+        return None
+    s = line.decode("utf-8", "replace").strip()
+    if not s.startswith("data:"):
+        return None
+    raw = s[5:].strip()
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None
+
+
+def _events(messages: List[Dict[str, Any]]) -> Iterator[Dict[str, Any]]:
+    last: Optional[Exception] = None
+    for _ in range(4):
+        ident = _pick()
+        if ident is None:
+            raise _QuotaDone("no guest identity left")
+        try:
+            resp = _open(ident, _flatten(messages))
+        except _QuotaDone as e:
+            _kill(ident)
+            last = e
+            continue
+        except _Throttled as e:
+            last = e
+            time.sleep(1 + random.random())
+            continue
+        _mark_used(ident)
+        try:
+            for line in resp.iter_lines():
+                ev = _parse(line)
+                if ev is not None:
+                    yield ev
+            return
+        finally:
+            resp.close()
+    raise last or RuntimeError("upstream unavailable")
+
+
+class QwenUpstream(Upstream):
+    name = "qwen"
+    models = [settings.QWEN_MODEL]
+
+    @classmethod
+    def bootstrap(cls) -> None:
+        _load()
+        threading.Thread(target=_flusher, daemon=True).start()
+
+    async def handle_chat(self, body: Dict[str, Any]):
+        messages = body.get("messages") or []
+        chars = sum(len(text_of(m.get("content"))) for m in messages)
+        if chars > settings.QWEN_MAX_INPUT_CHARS:
+            raise UpstreamError(f"input {chars} chars over limit", 400, "invalid_request_error")
+
+        import asyncio
+
+        if not body.get("stream"):
+            def collect():
+                parts, usage = [], {}
+                for ev in _events(messages):
+                    if ev.get("usage"):
+                        usage = ev["usage"]
+                    for ch in ev.get("choices") or []:
+                        c = (ch.get("delta") or {}).get("content") or ""
+                        if c:
+                            parts.append(c)
+                return "".join(parts), usage
+
+            try:
+                text, usage = await asyncio.to_thread(collect)
+            except _QuotaDone as e:
+                raise UpstreamError(f"quota exhausted: {e}", 429, "rate_limit_error")
+            if not text:
+                raise UpstreamError("empty upstream response")
+            return new_completion(settings.QWEN_MODEL, text, {
+                "prompt_tokens": int(usage.get("input_tokens") or 0),
+                "completion_tokens": int(usage.get("output_tokens") or 0),
+                "total_tokens": int(usage.get("total_tokens") or 0)})
+
+        return self._stream(messages)
+
+    async def _stream(self, messages: List[Dict[str, Any]]) -> AsyncIterator[str]:
+        from ..utils import to_async
+        from .base import openai_chunk, openai_done
+        cid = "chatcmpl-" + uuid.uuid4().hex[:20]
+        created = int(time.time())
+
+        def gen() -> Iterator[str]:
+            usage: Dict[str, Any] = {}
+            yield openai_chunk(cid, settings.QWEN_MODEL, created,
+                               {"role": "assistant", "content": ""})
+            try:
+                for ev in _events(messages):
+                    if ev.get("usage"):
+                        usage = ev["usage"]
+                    for ch in ev.get("choices") or []:
+                        c = (ch.get("delta") or {}).get("content") or ""
+                        if c:
+                            yield openai_chunk(cid, settings.QWEN_MODEL, created, {"content": c})
+            except Exception as e:
+                yield "data: " + json.dumps(
+                    {"error": {"message": f"{type(e).__name__}: {str(e)[:200]}",
+                               "type": "upstream_error"}}, ensure_ascii=False) + "\n\n"
+            finally:
+                yield openai_chunk(cid, settings.QWEN_MODEL, created, {}, "stop", {
+                    "prompt_tokens": int(usage.get("input_tokens") or 0),
+                    "completion_tokens": int(usage.get("output_tokens") or 0),
+                    "total_tokens": int(usage.get("total_tokens") or 0)})
+                yield openai_done()
+
+        async for chunk in to_async(gen()):
+            yield chunk

@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh Alice-reachable proxies and restart alice2api
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/alice2api/hourly_refresh.sh
+TimeoutStartSec=900

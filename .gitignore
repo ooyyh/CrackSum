@@ -1,0 +1,32 @@
+﻿# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# runtime
+run.log
+run.err
+data/
+*.log
+
+# secrets
+.env
+*.env
+!*.env.example
+third_party/**/.env
+third_party/**/proxies.env
+third_party/**/proxies.txt
+third_party/**/working.txt
+third_party/**/*.bak*
+third_party/**/out*/
+third_party/**/state.json
+
+# os
+.DS_Store
+Thumbs.db
+# temp scripts / dumps
+_*.py
+_.*.json
+push*.log
