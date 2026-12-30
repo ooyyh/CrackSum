@@ -16,7 +16,8 @@ SSAID_XML = "/data/system/users/0/settings_ssaid.xml"
 LOCAL = r"E:\ZProject\register\CrackSum\ssaid_farm.xml"
 PKG = "ai.qwenlm.chat.android"
 REAL_QWEN_SSAID = None
-SERVER = "http://38.14.255.248/qwen/admin/identities"
+# Koyeb 网关
+SERVER = "https://helpful-fly-ooyyh-b6b026fa.cloud.mistral.run/admin/identities"
 
 COUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 3
 
@@ -145,7 +146,7 @@ Java.perform(function(){
 
 def push(p):
     import urllib.request
-    body = json.dumps({"umid": p["umid"], "wua": p["wua"], "ua": p["ua"]},
+    body = json.dumps([{"umid": p["umid"], "wua": p["wua"], "ua": p["ua"]}],
                       ensure_ascii=False).encode()
     req = urllib.request.Request(SERVER, data=body,
                                  headers={"Content-Type": "application/json"})
