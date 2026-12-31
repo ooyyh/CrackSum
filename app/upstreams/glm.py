@@ -226,15 +226,16 @@ class GlmUpstream(Upstream):
         return self._stream(model, run)
 
     async def _stream(self, model: str, run) -> AsyncIterator[str]:
-        """真流式：z.ai 出一个增量就转发一个。"""
+        """真流式：worker 线程产出增量，事件循环用 asyncio.Queue 非阻塞地转发。"""
         cid = "chatcmpl-" + uuid.uuid4().hex[:20]
         created = int(time.time())
         yield openai_chunk(cid, model, created, {"role": "assistant", "content": ""})
 
         proxy = settings.ZAI_PROXY or POOL.pick()
-        prompt = self._pending_prompt  # 由 handle_chat 塞进来
-        q: "queue.Queue" = queue.Queue()
-        done = object()
+        prompt = self._pending_prompt
+        loop = asyncio.get_running_loop()
+        q: "asyncio.Queue" = asyncio.Queue()
+        DONE = object()
 
         def worker() -> None:
             try:
@@ -242,10 +243,10 @@ class GlmUpstream(Upstream):
                 threading.Thread(target=_refill_bots, args=(proxy,), daemon=True).start()
                 bot.captcha_param = _take_param()
                 for delta in bot.chat_deltas(prompt):
-                    q.put(delta)
-                q.put(done)
+                    loop.call_soon_threadsafe(q.put_nowait, delta)
+                loop.call_soon_threadsafe(q.put_nowait, DONE)
             except Exception as e:  # noqa: BLE001
-                q.put(e)
+                loop.call_soon_threadsafe(q.put_nowait, e)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -253,14 +254,13 @@ class GlmUpstream(Upstream):
         last_ping = time.time()
         while True:
             try:
-                item = q.get(timeout=1.0)
-            except queue.Empty:
-                # 保活：超过 10s 没数据就发个空 chunk
-                if time.time() - last_ping > 10:
+                item = await asyncio.wait_for(q.get(), timeout=2.0)
+            except asyncio.TimeoutError:
+                if time.time() - last_ping > 5:
                     last_ping = time.time()
                     yield openai_chunk(cid, model, created, {"content": ""})
                 continue
-            if item is done:
+            if item is DONE:
                 break
             if isinstance(item, Exception):
                 if emitted == 0:
@@ -277,9 +277,5 @@ class GlmUpstream(Upstream):
                 else:
                     yield openai_chunk(cid, model, created, {"content": text})
 
-        try:
-            bot.messages = []
-        except Exception:
-            pass
         yield openai_chunk(cid, model, created, {}, "stop")
         yield openai_done()
