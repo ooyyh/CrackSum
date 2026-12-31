@@ -545,7 +545,7 @@ async def execute(prompt: str, session_key: Optional[str], fallback_prompt: str,
 async def _startup():
     asyncio.create_task(_session_reaper())
     log.info("alice ready (model=%s, pool=%d)",
-             MODEL, len(POOL.working))
+             MODEL, len(POOL.alive()))
 
 
 async def _shutdown():

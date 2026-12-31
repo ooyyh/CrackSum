@@ -1,15 +1,22 @@
-"""全局唯一的出口池。
+"""全局出口池 —— 一次抓源，按"目标"分池验证 + 分配。
 
-所有上游共用这一个池子：只有一轮扫描、一份可用列表、一套黑名单。
-上游只需要 `pick()` 拿一个代理（或 None 表示直连），失败时 `mark_bad()`。
+设计要点
+--------
+* **只抓一轮源**：所有代理源（ip.ooyyh 三个列表）只拉一次，候选去重。
+* **按目标验证**：一个代理能连 Google 不等于能连 qwen，所以每个目标单独探活
+  （qwen / zai / google / default），结果各自落盘。
+* **失败隔离**：`mark_bad(tag)` 只影响这个目标的池子，不会连累别的上游。
+* **按需分配**：每个目标有 want 额度，没满就继续从未测过的候选里补，测过的不重复测。
+* **跨重启保留**：每个目标一份 `data/egress_<tag>.txt`，启动即用。
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 import httpx
 
@@ -17,73 +24,122 @@ from . import settings
 
 log = logging.getLogger("egress")
 
+# 目标 -> 探活 URL + 想要的条数
+TARGET_SPECS: Dict[str, dict] = {
+    "qwen": {"probe": "https://chat.qwen.ai/", "want": 48, "max_test": 400},
+    "zai": {"probe": "https://chat.z.ai/", "want": 16, "max_test": 300},
+    "google": {"probe": "https://www.google.com/generate_204", "want": 24, "max_test": 300},
+    "default": {"probe": settings.EGRESS_PROBE_URL, "want": 24, "max_test": 400},
+}
+
+
+class _TargetPool:
+    def __init__(self, name: str, probe: str, want: int, max_test: int) -> None:
+        self.name = name
+        self.probe = probe
+        self.want = want
+        self.max_test = max_test
+        self.good: List[str] = []
+        self.bad: Dict[str, float] = {}
+        self.tested: Set[str] = set()
+
+    # ---- 选择 ----
+    def alive(self) -> List[str]:
+        now = time.time()
+        return [p for p in self.good if now >= self.bad.get(p, 0)]
+
+    def pick(self) -> Optional[str]:
+        alive = self.alive()
+        if not alive:
+            return None
+        fresh = [p for p in alive if p not in self.bad]
+        return random.choice(fresh or alive)
+
+    def mark_bad(self, proxy: str, seconds: int = 900) -> None:
+        self.bad[proxy] = time.time() + seconds
+
+    def mark_good(self, proxy: str) -> None:
+        self.bad.pop(proxy, None)
+        if proxy not in self.good:
+            self.good.append(proxy)
+
+    # ---- 持久化 ----
+    def path(self):
+        return settings.DATA / f"egress_{self.name}.txt"
+
+    def save(self) -> None:
+        try:
+            self.path().write_text("\n".join(self.good) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+
+    def load(self) -> None:
+        try:
+            f = self.path()
+            if f.exists():
+                lines = [l.strip() for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
+                self.good = lines
+        except Exception:
+            pass
+
 
 class EgressPool:
     def __init__(self) -> None:
         self.candidates: List[str] = []
-        self.working: List[str] = []
-        self.bad: Dict[str, float] = {}
-        # 每个上游各自"验证过好使"的出口（tag -> proxy 列表，新的在前）
-        self.winners: Dict[str, List[str]] = {}
+        self.targets: Dict[str, _TargetPool] = {
+            name: _TargetPool(name, spec["probe"], spec["want"], spec["max_test"])
+            for name, spec in TARGET_SPECS.items()
+        }
         self.last_refresh = 0.0
         self.refreshing = False
         self._lock = asyncio.Lock()
 
     # ---------------- 选择 ----------------
-    def _alive(self) -> List[str]:
-        now = time.time()
-        return [p for p in self.working if now >= self.bad.get(p, 0)]
-
     def pick(self, tag: str = "") -> Optional[str]:
-        """返回一个可用出口；None = 直连。
-
-        tag 为空 = 通用池；带 tag 时优先返回该上游之前跑通过的出口，
-        这样遇到"只有少数免费代理能连某家"的情况能很快收敛。
-        """
-        alive = self._alive()
-        if not alive:
-            return None
+        t = self.targets.get(tag) if tag else None
+        if t is not None:
+            px = t.pick()
+            if px:
+                return px
+        # 目标池空了 -> 退回 default
         if tag:
-            keep = set(alive)
-            good = [p for p in self.winners.get(tag, []) if p in keep]
-            if good:
-                return random.choice(good[:4])
-        # 优先选没被标记过的
-        fresh = [p for p in alive if p not in self.bad]
-        return random.choice(fresh or alive)
+            return self.targets["default"].pick()
+        return None
 
     def mark_bad(self, proxy: Optional[str], seconds: int = 900, tag: str = "") -> None:
         if not proxy:
             return
-        self.bad[proxy] = time.time() + seconds
-        if tag:
-            w = self.winners.get(tag)
-            if w and proxy in w:
-                w.remove(proxy)
+        t = self.targets.get(tag or "default")
+        if t:
+            t.mark_bad(proxy, seconds)
+        if tag != "default":
+            # 只在这个目标里拉黑，不动别人的池子
+            return
+        for other in self.targets.values():
+            if other is not t and proxy in other.good:
+                other.mark_bad(proxy, seconds)
 
     def mark_good(self, proxy: Optional[str], tag: str = "") -> None:
         if not proxy:
             return
-        self.bad.pop(proxy, None)
-        if tag:
-            w = self.winners.setdefault(tag, [])
-            if proxy in w:
-                w.remove(proxy)
-            w.insert(0, proxy)
-            del w[8:]
+        t = self.targets.get(tag or "default")
+        if t:
+            t.mark_good(proxy)
 
     def stats(self) -> dict:
-        now = time.time()
-        alive = [p for p in self.working if now >= self.bad.get(p, 0)]
-        return {
-            "working": len(self.working),
-            "alive": len(alive),
-            "banned": len([p for p in self.working if now < self.bad.get(p, 0)]),
-            "last_refresh": int(self.last_refresh),
-            "winners": {k: len(v) for k, v in self.winners.items()},
-        }
+        out = {"last_refresh": int(self.last_refresh), "candidates": len(self.candidates)}
+        for name, t in self.targets.items():
+            alive = t.alive()
+            out[name] = {"good": len(t.good), "alive": len(alive),
+                         "banned": len(t.good) - len(alive), "tested": len(t.tested)}
+        # 兼容老字段
+        d = self.targets["default"]
+        alive = d.alive()
+        out.update({"working": len(d.good), "alive_count": len(alive),
+                    "banned_count": len(d.good) - len(alive)})
+        return out
 
-    # ---------------- 刷新 ----------------
+    # ---------------- 抓源 ----------------
     async def _fetch(self) -> List[str]:
         out: List[str] = []
         async with httpx.AsyncClient(timeout=25.0, follow_redirects=True, trust_env=False) as c:
@@ -98,23 +154,53 @@ class EgressPool:
                     log.warning("fetch %s failed: %s", url, e)
         return list(dict.fromkeys(out))
 
-    async def _probe(self, proxy: str) -> Optional[str]:
-        # httpx>=0.28 删掉了按请求传 proxy= 的参数，必须每个代理单独建 client
+    # ---------------- 探活 ----------------
+    async def _probe(self, proxy: str, url: str) -> bool:
+        if not url:
+            return False
         try:
             async with httpx.AsyncClient(proxy=proxy, trust_env=False, verify=False,
                                          follow_redirects=True,
                                          timeout=settings.EGRESS_PROBE_TIMEOUT) as client:
-                r = await client.get(settings.EGRESS_PROBE_URL,
-                                     headers={"User-Agent": "Mozilla/5.0"})
-            if r.status_code in (200, 302, 403):
-                return proxy
+                r = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
+            return r.status_code in (200, 204, 302, 403)
         except Exception:
-            pass
-        return None
+            return False
+
+    async def _fill_target(self, t: _TargetPool, cands: List[str]) -> None:
+        need = t.want - len(t.alive())
+        if need <= 0:
+            return
+        pool = [c for c in cands if c not in t.tested][: max(need * 4, 60)]
+        if not pool:
+            # 全部测过了：把标记过期的重测一轮
+            now = time.time()
+            pool = [c for c in t.good if now >= t.bad.get(c, 0)][:need]
+            if not pool:
+                return
+        limiter = asyncio.Semaphore(settings.EGRESS_PROBE_CONCURRENCY)
+        got = 0
+
+        async def one(px: str) -> None:
+            nonlocal got
+            async with limiter:
+                if got >= need:
+                    return
+                ok = await self._probe(px, t.probe)
+                t.tested.add(px)
+                if ok:
+                    t.mark_good(px)
+                    got += 1
+                else:
+                    t.mark_bad(px, 1800)
+
+        await asyncio.gather(*[one(p) for p in pool], return_exceptions=True)
+        log.info("egress[%s]: +%d (total %d/%d, tested %d)",
+                 t.name, got, len(t.alive()), t.want, len(t.tested))
 
     async def refresh(self) -> int:
         if self.refreshing:
-            return len(self.working)
+            return len(self.targets["default"].good)
         self.refreshing = True
         t0 = time.time()
         try:
@@ -125,36 +211,26 @@ class EgressPool:
             self.candidates = cands
             log.info("egress: %d candidates", len(cands))
 
-            good: List[str] = []
-            limiter = asyncio.Semaphore(settings.EGRESS_PROBE_CONCURRENCY)
-
-            async def one(px: str) -> None:
-                async with limiter:
-                    ok = await self._probe(px)
-                    if ok and len(good) < settings.EGRESS_TARGET:
-                        good.append(ok)
-
-            await asyncio.gather(*[one(p) for p in cands], return_exceptions=True)
+            # 每个目标并发补货（目标之间互不阻塞）
+            await asyncio.gather(
+                *[self._fill_target(t, cands) for t in self.targets.values()],
+                return_exceptions=True,
+            )
 
             async with self._lock:
-                self.working = good
-                self.bad.clear()
                 self.last_refresh = time.time()
-                try:
-                    settings.EGRESS_WORKING.write_text("\n".join(good) + "\n", encoding="utf-8")
-                except Exception:
-                    pass
-            log.info("egress: %d working in %.0fs", len(good), time.time() - t0)
-            return len(good)
+                for t in self.targets.values():
+                    t.save()
+            log.info("egress: refresh done in %.0fs %s", time.time() - t0,
+                     {n: len(t.alive()) for n, t in self.targets.items()})
+            return len(self.targets["default"].good)
         finally:
             self.refreshing = False
 
     async def load_cached(self) -> None:
-        f = settings.EGRESS_WORKING
-        if f.exists():
-            lines = [l.strip() for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
-            self.working = lines
-            log.info("egress: loaded %d cached", len(lines))
+        for t in self.targets.values():
+            t.load()
+        log.info("egress: loaded %s", {n: len(t.good) for n, t in self.targets.items()})
 
     async def loop(self) -> None:
         await self.load_cached()
@@ -170,7 +246,7 @@ POOL = EgressPool()
 
 
 class ScopedPool:
-    """某个上游专用的出口视图：同一个池子，只是记住"这家好使"的代理。"""
+    """某上游的出口视图：同一个池子，按 tag 分账。"""
 
     def __init__(self, tag: str) -> None:
         self.tag = tag

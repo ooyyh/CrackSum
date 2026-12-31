@@ -177,7 +177,9 @@ async def egress_status(request: Request):
     err = auth.check_admin(request)
     if err:
         return err
-    return {"stats": egress.POOL.stats(), "working": egress.POOL.working[:50]}
+    st = egress.POOL.stats()
+    return {"stats": st,
+            "pools": {n: t.alive()[:20] for n, t in egress.POOL.targets.items()}}
 
 
 @app.post("/admin/egress/refresh")

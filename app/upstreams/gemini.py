@@ -84,7 +84,7 @@ class GeminiUpstream(Upstream):
     def _candidates(self, n: int = 3) -> List[Optional[str]]:
         out: List[Optional[str]] = []
         # 先用记住的"对 Google 好使"的出口，收敛得快
-        live = set(egress.POOL.working)
+        live = set(egress.POOL.targets["google"].alive()) or set(egress.POOL.targets["default"].alive())
         for px in list(GOOD):
             if px in live and px not in out:
                 out.append(px)
@@ -93,7 +93,7 @@ class GeminiUpstream(Upstream):
         for _ in range(n * 2):
             if len(out) >= n:
                 break
-            px = egress.POOL.pick()
+            px = egress.POOL.pick("google")
             if px and px not in out:
                 out.append(px)
         if not out:
@@ -106,12 +106,12 @@ class GeminiUpstream(Upstream):
             text = g.generate(prompt, mode, think, None, extra, proxy=proxy, timeout=timeout)
         except Exception as e:  # noqa: BLE001
             if proxy:
-                egress.POOL.mark_bad(proxy, 180)
+                egress.POOL.mark_bad(proxy, 180, "google")
             _forget(proxy)
             return None, e
         if text:
             if proxy:
-                egress.POOL.mark_good(proxy)
+                egress.POOL.mark_good(proxy, "google")
                 _remember(proxy)
             return text, None
         if proxy:

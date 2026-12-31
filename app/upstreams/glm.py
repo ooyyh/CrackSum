@@ -18,7 +18,7 @@ from typing import Any, AsyncIterator, Dict, List
 from .. import egress, settings
 from ..egress import pool_for
 
-POOL = pool_for("glm")
+POOL = pool_for("zai")
 from .base import Upstream, UpstreamError, new_completion, openai_chunk, openai_done, text_of
 
 from .glm_impl import ZChat
