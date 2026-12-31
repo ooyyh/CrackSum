@@ -59,7 +59,7 @@ QWEN_WUA_FILE = DATA / "qwen_wua.txt"
 QWEN_MSGS_PER_ID = int(os.environ.get("QWEN_MSGS_PER_ID", "10"))
 QWEN_MAX_INPUT_CHARS = int(os.environ.get("QWEN_MAX_INPUT_CHARS", "2000000"))
 QWEN_MAX_INPUT_TOKENS = int(os.environ.get("QWEN_MAX_INPUT_TOKENS", "400000"))
-QWEN_TIMEOUT = int(os.environ.get("QWEN_TIMEOUT", "60"))
+QWEN_TIMEOUT = int(os.environ.get("QWEN_TIMEOUT", "25"))  # 单次尝试的读超时
 QWEN_ALLOW_DIRECT = os.environ.get("QWEN_ALLOW_DIRECT", "1") == "1"
 
 

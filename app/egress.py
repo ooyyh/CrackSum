@@ -180,6 +180,7 @@ class EgressPool:
                     if len(t.good) >= t.want:
                         break
                     t.mark_good(px)
+                    t.tested.add(px)
         pool = [c for c in cands if c not in t.tested][: max(need * 3, 120)]
         if not pool:
             # 全部测过了：把标记过期的重测一轮
@@ -199,9 +200,11 @@ class EgressPool:
                 t.tested.add(px)
                 if ok:
                     t.mark_good(px)
-                    # 能通就共享：公共池也收一份，别的服务直接能用
-                    if t.name != "default":
-                        self.targets["default"].mark_good(px)
+                    # ★ 共享：一个 IP 通了就同时进所有池子（各服务各自按需拉黑）
+                    for other in self.targets.values():
+                        if other is not t:
+                            other.mark_good(px)
+                            other.tested.add(px)
                     got += 1
                 else:
                     t.mark_bad(px, 1800)
