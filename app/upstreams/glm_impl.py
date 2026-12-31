@@ -134,6 +134,100 @@ class ZChat:
             "{{USER_LANGUAGE}}": "en-US"
         }
 
+    # ---------------------------------------------------------------- 流式 ----
+    @staticmethod
+    def _split(buf: str):
+        """把 z.ai 的累积文本拆成 (思考, 正文)。"""
+        import re as _re
+        i = buf.find("</details>")
+        if i >= 0:
+            think_raw, answer = buf[:i], buf[i + len("</details>"):]
+        elif "<details" in buf[:220]:
+            think_raw, answer = buf, ""      # 思考块还没闭合
+        elif buf.lstrip()[:10].startswith('true">') or buf.lstrip()[:6].startswith('e">'):
+            think_raw, answer = buf, ""      # 被截断的思考块尾巴
+        else:
+            think_raw, answer = "", buf      # 根本没有思考块，全是正文
+        m = _re.match(r"^\s*<details[^>]*>", think_raw)
+        if m:
+            think_raw = think_raw[m.end():]
+        return think_raw, answer
+
+    def chat_deltas(self, prompt):
+        """真流式：yield (kind, text)，kind = "think" | "answer"。"""
+        self.messages.append({"role": "user", "content": prompt, "id": str(uuid.uuid4())})
+        sig, ts, suffix = generate_za_signature(prompt, self.token, self.user_id, self.salt_key)
+        url = f"{BASE_URL}/api/v2/chat/completions?{suffix}"
+        headers = {
+            **self.headers,
+            "Authorization": f"Bearer {self.token}",
+            "X-Signature": sig,
+            "X-FE-Version": self.fe_version,
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "id": str(uuid.uuid4()),
+            "model": self.model,
+            "chat_id": self.chat_id,
+            "messages": self.messages,
+            "signature_prompt": prompt,
+            "stream": True,
+            "params": {},
+            "extra": {},
+            "features": {
+                "image_generation": self.use_image_gen,
+                "web_search": self.use_web_search,
+                "auto_web_search": self.use_web_search,
+                "preview_mode": self.use_preview_mode,
+                "flags": [],
+                "enable_thinking": True,
+                "reasoning_effort": os.environ.get("ZAI_REASONING_EFFORT", "low"),
+            },
+            "variables": self._get_context_vars(),
+            "background_tasks": {"title_generation": True, "tags_generation": True},
+            "captcha_verify_param": self.captcha_param,
+        }
+
+        buf = ""
+        t_emitted = a_emitted = 0
+        with self.session.post(url, headers=headers, json=payload, stream=True,
+                               timeout=(10, float(os.environ.get("ZAI_READ_TIMEOUT", "120")))) as r:
+            if r.status_code != 200:
+                raise RuntimeError(f"zai {r.status_code}: {(r.text or '')[:160]}")
+            for line in r.iter_lines():
+                if not line:
+                    continue
+                s2 = line.decode("utf-8", "replace")
+                if not s2.startswith("data: "):
+                    continue
+                body = s2[6:].strip()
+                if body in ("[DONE]", ""):
+                    break
+                try:
+                    d = json.loads(body)
+                except Exception:
+                    continue
+                inner = d.get("data") if isinstance(d.get("data"), dict) else {}
+                if inner.get("error"):
+                    raise RuntimeError(json.dumps(inner["error"])[:160])
+                if inner.get("edit_content") is not None:
+                    idx = int(inner.get("edit_index") or 0)
+                    buf = buf[:idx] + str(inner["edit_content"])
+                if inner.get("delta_content"):
+                    buf += str(inner["delta_content"])
+
+                think, ans = self._split(buf)
+                if len(think) > t_emitted:
+                    yield "think", think[t_emitted:]
+                    t_emitted = len(think)
+                if len(ans) > a_emitted:
+                    yield "answer", ans[a_emitted:]
+                    a_emitted = len(ans)
+                if inner.get("phase") == "done":
+                    break
+        if self.messages:
+            self.messages.pop()
+
     def chat(self, prompt):
         self.messages.append({"role": "user", "content": prompt, "id": str(uuid.uuid4())})
 

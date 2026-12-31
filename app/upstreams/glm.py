@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import queue
 import threading
 import time
 import uuid
@@ -221,34 +222,64 @@ class GlmUpstream(Upstream):
                 raise UpstreamError("empty glm response")
             return new_completion(model, text)
 
+        self._pending_prompt = prompt
         return self._stream(model, run)
 
     async def _stream(self, model: str, run) -> AsyncIterator[str]:
+        """真流式：z.ai 出一个增量就转发一个。"""
         cid = "chatcmpl-" + uuid.uuid4().hex[:20]
         created = int(time.time())
         yield openai_chunk(cid, model, created, {"role": "assistant", "content": ""})
-        task = asyncio.ensure_future(asyncio.to_thread(run))
-        text = ""
-        err = ""
-        # solver 可能要几十秒；定期发空 chunk 保活，别被 Cloudflare 100s 空闲掐掉
+
+        proxy = settings.ZAI_PROXY or POOL.pick()
+        prompt = self._pending_prompt  # 由 handle_chat 塞进来
+        q: "queue.Queue" = queue.Queue()
+        done = object()
+
+        def worker() -> None:
+            try:
+                bot = _take_bot(proxy)
+                threading.Thread(target=_refill_bots, args=(proxy,), daemon=True).start()
+                bot.captcha_param = _take_param()
+                for delta in bot.chat_deltas(prompt):
+                    q.put(delta)
+                q.put(done)
+            except Exception as e:  # noqa: BLE001
+                q.put(e)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+        emitted = 0
+        last_ping = time.time()
         while True:
             try:
-                text = await asyncio.wait_for(asyncio.shield(task), timeout=10)
+                item = q.get(timeout=1.0)
+            except queue.Empty:
+                # 保活：超过 10s 没数据就发个空 chunk
+                if time.time() - last_ping > 10:
+                    last_ping = time.time()
+                    yield openai_chunk(cid, model, created, {"content": ""})
+                continue
+            if item is done:
                 break
-            except asyncio.TimeoutError:
-                yield openai_chunk(cid, model, created, {"content": ""})
-            except Exception as e:  # noqa: BLE001
-                err = f"{type(e).__name__}: {str(e)[:160]}"
+            if isinstance(item, Exception):
+                if emitted == 0:
+                    yield "data: " + json.dumps({
+                        "error": {"message": f"glm: {type(item).__name__}: {str(item)[:160]}",
+                                  "type": "upstream_error"}}, ensure_ascii=False) + "\n\n"
                 break
+            if item:
+                kind, text = item if isinstance(item, tuple) else ("answer", item)
+                emitted += len(text)
+                last_ping = time.time()
+                if kind == "think":
+                    yield openai_chunk(cid, model, created, {"reasoning_content": text})
+                else:
+                    yield openai_chunk(cid, model, created, {"content": text})
+
         try:
-            if err:
-                yield "data: " + json.dumps({"error": {
-                    "message": f"glm: {err}", "type": "upstream_error"}},
-                    ensure_ascii=False) + "\n\n"
-            elif text:
-                step = 120
-                for i in range(0, len(text), step):
-                    yield openai_chunk(cid, model, created, {"content": text[i:i + step]})
-        finally:
-            yield openai_chunk(cid, model, created, {}, "stop")
-            yield openai_done()
+            bot.messages = []
+        except Exception:
+            pass
+        yield openai_chunk(cid, model, created, {}, "stop")
+        yield openai_done()
