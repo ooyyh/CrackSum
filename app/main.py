@@ -125,6 +125,39 @@ async def chat(request: Request):
 # --------------------------------------------------------------------------- #
 # admin
 # --------------------------------------------------------------------------- #
+@app.post("/admin/qwen-wua")
+async def add_qwen_wua(request: Request):
+    """注入 x-mini-wua（不绑 UMID，配随机 UMID 就是新身份）。"""
+    err = auth.check_admin(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": {"message": "invalid JSON"}})
+    items = body if isinstance(body, list) else [body]
+    got = []
+    for it in items:
+        w = (it.get("wua") if isinstance(it, dict) else it) or ""
+        if isinstance(w, str) and len(w) >= 100:
+            got.append(w.strip())
+    if not got:
+        return {"added": 0, "total": 0}
+    f = settings.QWEN_WUA_FILE
+    have = []
+    if f.exists():
+        have = [l.strip() for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
+    merged = list(dict.fromkeys(have + got))
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("\n".join(merged) + "\n", encoding="utf-8")
+    try:
+        from .upstreams import qwen as _q
+        _q._load_wuas()
+    except Exception:
+        pass
+    return {"added": len(merged) - len(have), "total": len(merged)}
+
+
 @app.post("/admin/identities")
 async def add_identities(request: Request):
     err = auth.check_admin(request)

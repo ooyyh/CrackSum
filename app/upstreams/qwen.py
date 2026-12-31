@@ -112,12 +112,43 @@ def quota_left() -> int:
         return sum(max(0, settings.QWEN_MSGS_PER_ID - i.used) for i in IDENTS if not i.dead)
 
 
+_WUAS: List[str] = []
+_WUA_LOCK = threading.Lock()
+
+
+def _load_wuas() -> None:
+    """读 WUA 池（一行一个）。"""
+    global _WUAS
+    f = settings.QWEN_WUA_FILE
+    try:
+        if f.exists():
+            lines = [l.strip() for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
+            with _WUA_LOCK:
+                _WUAS = lines
+            log.info("qwen: %d WUA(s) loaded", len(lines))
+    except Exception as e:  # noqa: BLE001
+        log.warning("qwen WUA load failed: %s", str(e)[:100])
+
+
+def _synth_identity() -> Optional[Identity]:
+    """随机 UMID + 池里任意 WUA。实测服务端不校验两者绑定关系。"""
+    with _WUA_LOCK:
+        if not _WUAS:
+            return None
+        wua = random.choice(_WUAS)
+    umid = "ai" + "".join(random.choice("0123456789abcdef") for _ in range(32))
+    return Identity(umid, wua, settings.QWEN_UA if hasattr(settings, "QWEN_UA") else "", 0)
+
+
 def _pick() -> Optional[Identity]:
-    with LOCK:
-        for i in IDENTS:
-            if not i.dead and i.used < settings.QWEN_MSGS_PER_ID:
-                return i
-    return None
+    now = time.time()
+    with _LOCK:
+        alive = [i for i in IDENTS if not i.dead and i.used < settings.QWEN_MSGS_PER_ID]
+        if alive:
+            alive.sort(key=lambda i: i.used)
+            return alive[0]
+    # 真身份用完 -> 用「随机 UMID + WUA」合成一个
+    return _synth_identity()
 
 
 def _mark_used(ident: Identity) -> None:
@@ -297,6 +328,7 @@ class QwenUpstream(Upstream):
     @classmethod
     def bootstrap(cls) -> None:
         _load()
+        _load_wuas()
         threading.Thread(target=_flusher, daemon=True).start()
 
     async def handle_chat(self, body: Dict[str, Any]):

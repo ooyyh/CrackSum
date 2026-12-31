@@ -54,6 +54,8 @@ QWEN_UA = os.environ.get(
     "AliApp(QWENCHAT/2.12.0) AppType/Release AplusBridgeLite",
 )
 QWEN_IDENT_FILE = DATA / "qwen_identities.jsonl"
+# 有效 x-mini-wua 池：WUA 不绑 UMID，配任意随机 UMID 就是新身份
+QWEN_WUA_FILE = DATA / "qwen_wua.txt"
 QWEN_MSGS_PER_ID = int(os.environ.get("QWEN_MSGS_PER_ID", "10"))
 QWEN_MAX_INPUT_CHARS = int(os.environ.get("QWEN_MAX_INPUT_CHARS", "2000000"))
 QWEN_MAX_INPUT_TOKENS = int(os.environ.get("QWEN_MAX_INPUT_TOKENS", "400000"))
