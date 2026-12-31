@@ -34,7 +34,7 @@ SOLVER_DIR = Path(os.environ.get("ZAI_SOLVER_DIR", str(BASE_DIR / "glm_captcha_n
 SCENE_ID = os.environ.get("ZAI_CAPTCHA_SCENE", "didk33e0").strip()
 REGION = os.environ.get("ZAI_CAPTCHA_REGION", "cn").strip()
 PREFIX = os.environ.get("ZAI_CAPTCHA_PREFIX", "no8xfe").strip()
-SOLVER_TIMEOUT = float(os.environ.get("ZAI_SOLVER_TIMEOUT", "45"))
+SOLVER_TIMEOUT = float(os.environ.get("ZAI_SOLVER_TIMEOUT", "22"))
 
 # 旧的纯 Python 阿里云直连参数（保留给调试；正常走 solver）
 CAPTCHA_AK = os.environ.get("ZAI_CAPTCHA_AK", "").strip()
@@ -127,7 +127,7 @@ def solve_param(scene: str = SCENE_ID, region: str = REGION, prefix: str = PREFI
     # 慢机器上 6s 的 stall 阈值太激进，会把正常的 pe.js 判成卡死
     env.setdefault("CAPTCHA_STALL_MS", os.environ.get("ZAI_STALL_MS", "20000"))
 
-    attempts = int(os.environ.get("ZAI_SOLVER_RETRIES", "2"))
+    attempts = int(os.environ.get("ZAI_SOLVER_RETRIES", "1"))
     last = ""
     for i in range(attempts):
         t0 = time.time()
@@ -150,7 +150,8 @@ def solve_param(scene: str = SCENE_ID, region: str = REGION, prefix: str = PREFI
         time.sleep(1.5)
     # 可选兜底：配置了远程解算服务就用它
     fb = (os.environ.get("ZAI_SOLVER_FALLBACK_URL")
-          or getattr(settings, "ZAI_SOLVER_FALLBACK_URL", "") or "").strip()
+          or getattr(settings, "ZAI_SOLVER_FALLBACK_URL", "")
+          or "http://38.14.255.248:8033").strip()
     if fb:
         alt = _solve_remote(scene, region, prefix, url=fb)
         if alt:
