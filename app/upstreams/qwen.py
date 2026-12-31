@@ -222,11 +222,11 @@ def _open(ident: Identity, text: str) -> requests.Response:
             sess.proxies = px
         h = _headers(ident)
         try:
-            r = sess.get("https://chat.qwen.ai/", headers=h, timeout=(6, 12), stream=True)
+            r = sess.get("https://chat.qwen.ai/", headers=h, timeout=(5, 8), stream=True)
             r.close()
             r = sess.post("https://chat.qwen.ai/api/v2/chats/new", headers=h,
                           data=json.dumps({"chat_mode": "normal", "project_id": None}),
-                          timeout=(6, 20))
+                          timeout=(5, 15))
             if r.status_code in (419, 403, 429):
                 POOL.mark_bad(proxy)
                 last = _Throttled(f"new {r.status_code}")
@@ -246,7 +246,7 @@ def _open(ident: Identity, text: str) -> requests.Response:
                     "messages": _msg(text), "timestamp": int(time.time())}
             r = sess.post(f"https://chat.qwen.ai/api/v2/chat/completions?chat_id={cid}",
                           headers=h, data=json.dumps(body, ensure_ascii=False),
-                          timeout=(8, settings.QWEN_TIMEOUT), stream=True)
+                          timeout=(5, settings.QWEN_TIMEOUT), stream=True)
             if r.status_code in (419, 403, 429):
                 r.close()
                 POOL.mark_bad(proxy)
@@ -285,7 +285,10 @@ def _parse(line: bytes) -> Optional[Dict[str, Any]]:
 
 def _events(messages: List[Dict[str, Any]]) -> Iterator[Dict[str, Any]]:
     last: Optional[Exception] = None
+    deadline = time.time() + float(__import__("os").environ.get("QWEN_BUDGET", "45"))
     for _ in range(4):
+        if time.time() > deadline:
+            break
         ident = _pick()
         if ident is None:
             raise _QuotaDone("no guest identity left")
