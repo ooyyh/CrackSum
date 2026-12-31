@@ -131,14 +131,19 @@ def solve_param(scene: str = SCENE_ID, region: str = REGION, prefix: str = PREFI
     last = ""
     for i in range(attempts):
         t0 = time.time()
-        proc = subprocess.run(
-            [node, "solver.js", scene, region, prefix],
-            cwd=str(SOLVER_DIR),
-            capture_output=True,
-            text=True,
-            timeout=SOLVER_TIMEOUT,
-            env=env,
-        )
+        try:
+            proc = subprocess.run(
+                [node, "solver.js", scene, region, prefix],
+                cwd=str(SOLVER_DIR),
+                capture_output=True,
+                text=True,
+                timeout=SOLVER_TIMEOUT,
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            last = f"local solver timed out after {SOLVER_TIMEOUT:.0f}s"
+            log.warning("solver attempt %d failed: %s", i + 1, last)
+            break
         out, err = proc.stdout or "", proc.stderr or ""
         m = re.search(r"VERIFY_PARAM=(\S+)", out)
         if m:
