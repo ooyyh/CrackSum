@@ -81,8 +81,10 @@ ZAI_SOLVER_URL = os.environ.get("ZAI_SOLVER_URL", "").strip()
 ZAI_SOLVER_FALLBACK_URL = os.environ.get("ZAI_SOLVER_FALLBACK_URL", "").strip()
 ZAI_SOLVER_TOKEN = os.environ.get("ZAI_SOLVER_TOKEN", "cracksum-solver-7f3a91").strip()
 # glm 专用出口（VPS 上的 tinyproxy）；机房 IP 建不了 guest，走这个稳定
-# 留空 = 直连 / 用出口池；填了才会走专用代理
-ZAI_PROXY = os.environ.get("ZAI_PROXY", "").strip()
+# z.ai 对机房 IP 直接拒建 guest（Koyeb 实测 "guest init failed"），
+# 所以默认挂一个干净出口（VPS 上的 tinyproxy，1MB 进程，不是上游服务）
+ZAI_PROXY = os.environ.get("ZAI_PROXY",
+    "http://zai:crackSumZai2026@38.14.255.248:8888").strip()
 GLM_MODELS = [
     m.strip()
     for m in os.environ.get("GLM_MODELS", "glm-5.4,glm-5.3-flash,glm-5.3").split(",")
