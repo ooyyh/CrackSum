@@ -217,11 +217,26 @@ class EgressPool:
         t0 = time.time()
         try:
             cands = await self._fetch()
-            if len(cands) > settings.EGRESS_MAX_CANDIDATES:
-                random.shuffle(cands)
-                cands = cands[: settings.EGRESS_MAX_CANDIDATES]
+            total = len(cands)
+            # 优先保留没测过的（每小时源里新冒出来的 IP 才能进得来）
+            tested: Set[str] = set()
+            for t in self.targets.values():
+                tested |= t.tested
+            fresh = [c for c in cands if c not in tested]
+            known = [c for c in cands if c in tested]
+            random.shuffle(fresh)
+            random.shuffle(known)
+            if len(fresh) > settings.EGRESS_MAX_CANDIDATES:
+                cands = fresh[: settings.EGRESS_MAX_CANDIDATES]
+            else:
+                cands = fresh + known[: settings.EGRESS_MAX_CANDIDATES - len(fresh)]
             self.candidates = cands
-            log.info("egress: %d candidates", len(cands))
+            log.info("egress: %d candidates (%d new / %d seen)", total, len(fresh), len(known))
+
+            # 测过的集合太大就清空一轮，让老 IP 有机会重新验证
+            for t in self.targets.values():
+                if len(t.tested) > 4000:
+                    t.tested.clear()
 
             # 每个目标并发补货（目标之间互不阻塞）
             await asyncio.gather(
