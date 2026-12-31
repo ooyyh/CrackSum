@@ -223,6 +223,9 @@ class GlmUpstream(Upstream):
             return new_completion(model, text)
 
         self._pending_prompt = prompt
+        # 允许按请求覆盖思考强度（low / high / max）
+        eff = str(body.get("reasoning_effort") or "").strip().lower()
+        self._pending_effort = eff if eff in ("low", "high", "max") else ""
         return self._stream(model, run)
 
     async def _stream(self, model: str, run) -> AsyncIterator[str]:
@@ -242,6 +245,8 @@ class GlmUpstream(Upstream):
                 bot = _take_bot(proxy)
                 threading.Thread(target=_refill_bots, args=(proxy,), daemon=True).start()
                 bot.captcha_param = _take_param()
+                if getattr(self, "_pending_effort", ""):
+                    bot.effort_override = self._pending_effort
                 for delta in bot.chat_deltas(prompt):
                     loop.call_soon_threadsafe(q.put_nowait, delta)
                 loop.call_soon_threadsafe(q.put_nowait, DONE)

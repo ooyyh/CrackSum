@@ -181,7 +181,8 @@ class ZChat:
                 "preview_mode": self.use_preview_mode,
                 "flags": [],
                 "enable_thinking": True,
-                "reasoning_effort": os.environ.get("ZAI_REASONING_EFFORT", "max"),
+                "reasoning_effort": (getattr(self, "effort_override", "") or
+                                     os.environ.get("ZAI_REASONING_EFFORT", "max")),
             },
             "variables": self._get_context_vars(),
             "background_tasks": {"title_generation": True, "tags_generation": True},
