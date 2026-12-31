@@ -156,6 +156,11 @@ class EgressPool:
 
     # ---------------- 探活 ----------------
     async def _probe(self, proxy: str, url: str) -> bool:
+        """能拿到 HTTP 响应就算通（哪怕是 4xx）。
+
+        注意：阿里 WAF 会对"可疑代理 IP"直接 TLS reset，这类代理对 qwen 根本不可用，
+        所以这里必须真的完成一次 HTTPS 请求，不能用 CONNECT 成功当通过。
+        """
         if not url:
             return False
         try:
@@ -163,7 +168,7 @@ class EgressPool:
                                          follow_redirects=True,
                                          timeout=settings.EGRESS_PROBE_TIMEOUT) as client:
                 r = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
-            return r.status_code in (200, 204, 302, 403)
+            return r.status_code < 500
         except Exception:
             return False
 
