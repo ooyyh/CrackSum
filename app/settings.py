@@ -29,11 +29,11 @@ EGRESS_SOURCE_URLS = [
 ]
 EGRESS_FILE = DATA / "egress.txt"
 EGRESS_WORKING = DATA / "egress_working.txt"
-EGRESS_MAX_CANDIDATES = int(os.environ.get("EGRESS_MAX_CANDIDATES", "600"))
+EGRESS_MAX_CANDIDATES = int(os.environ.get("EGRESS_MAX_CANDIDATES", "4000"))
 EGRESS_TARGET = int(os.environ.get("EGRESS_TARGET", "40"))
 EGRESS_REFRESH_SECONDS = int(os.environ.get("EGRESS_REFRESH_SECONDS", "3600"))
-EGRESS_PROBE_CONCURRENCY = int(os.environ.get("EGRESS_PROBE_CONCURRENCY", "60"))
-EGRESS_PROBE_TIMEOUT = float(os.environ.get("EGRESS_PROBE_TIMEOUT", "8"))
+EGRESS_PROBE_CONCURRENCY = int(os.environ.get("EGRESS_PROBE_CONCURRENCY", "120"))
+EGRESS_PROBE_TIMEOUT = float(os.environ.get("EGRESS_PROBE_TIMEOUT", "6"))
 # 探活目标：默认打 Qwen 首页（不消耗额度、能代表连通性）
 EGRESS_PROBE_URL = os.environ.get("EGRESS_PROBE_URL", "https://chat.qwen.ai/")
 

@@ -26,10 +26,10 @@ log = logging.getLogger("egress")
 
 # 目标 -> 探活 URL + 想要的条数
 TARGET_SPECS: Dict[str, dict] = {
-    "qwen": {"probe": "https://chat.qwen.ai/", "want": 48, "max_test": 400},
-    "zai": {"probe": "https://chat.z.ai/", "want": 16, "max_test": 300},
-    "google": {"probe": "https://www.google.com/generate_204", "want": 24, "max_test": 300},
-    "default": {"probe": settings.EGRESS_PROBE_URL, "want": 80, "max_test": 600},
+    "qwen": {"probe": "https://chat.qwen.ai/", "want": 150, "max_test": 1200},
+    "zai": {"probe": "https://chat.z.ai/", "want": 60, "max_test": 600},
+    "google": {"probe": "https://www.google.com/generate_204", "want": 80, "max_test": 800},
+    "default": {"probe": settings.EGRESS_PROBE_URL, "want": 250, "max_test": 2000},
 }
 
 
@@ -180,7 +180,7 @@ class EgressPool:
                     if len(t.good) >= t.want:
                         break
                     t.mark_good(px)
-        pool = [c for c in cands if c not in t.tested][: max(need * 4, 60)]
+        pool = [c for c in cands if c not in t.tested][: max(need * 3, 120)]
         if not pool:
             # 全部测过了：把标记过期的重测一轮
             now = time.time()
