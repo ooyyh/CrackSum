@@ -356,7 +356,12 @@ class QwenUpstream(Upstream):
                 return "".join(parts), usage
 
             try:
-                text, usage = await asyncio.to_thread(collect)
+                text, usage = await asyncio.wait_for(
+                    asyncio.to_thread(collect),
+                    timeout=float(__import__("os").environ.get("QWEN_HTTP_BUDGET", "55")))
+            except asyncio.TimeoutError:
+                raise UpstreamError("qwen: upstream timeout (no answer in budget)", 504,
+                                    "upstream_timeout")
             except _QuotaDone as e:
                 raise UpstreamError(f"quota exhausted: {e}", 429, "rate_limit_error")
             if not text:
