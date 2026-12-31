@@ -130,14 +130,22 @@ def _load_wuas() -> None:
         log.warning("qwen WUA load failed: %s", str(e)[:100])
 
 
+_WUA_IDX = [0]
+
+
 def _synth_identity() -> Optional[Identity]:
-    """随机 UMID + 池里任意 WUA。实测服务端不校验两者绑定关系。"""
+    """随机 UMID + 轮换 WUA。
+
+    实测：一个 WUA ≈ 10 条额度（按设备算，跟 UMID / IP 无关），
+    所以必须让每个合成身份轮到不同 WUA，否则一个 WUA 被打满整池都废。
+    """
     with _WUA_LOCK:
         if not _WUAS:
             return None
-        wua = random.choice(_WUAS)
+        wua = _WUAS[_WUA_IDX[0] % len(_WUAS)]
+        _WUA_IDX[0] += 1
     umid = "ai" + "".join(random.choice("0123456789abcdef") for _ in range(32))
-    return Identity(umid, wua, settings.QWEN_UA if hasattr(settings, "QWEN_UA") else "", 0)
+    return Identity(umid, wua, getattr(settings, "QWEN_UA", ""), 0)
 
 
 def _pick() -> Optional[Identity]:
@@ -158,6 +166,9 @@ def _mark_used(ident: Identity) -> None:
         if ident.used >= settings.QWEN_MSGS_PER_ID:
             ident.dead = True
         _DIRTY = True
+
+
+_WUA_USED: dict = {}
 
 
 def _kill(ident: Identity) -> None:
