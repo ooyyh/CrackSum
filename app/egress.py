@@ -172,7 +172,7 @@ class EgressPool:
         if need <= 0:
             return
         if t.name == "default":
-            # 公共池不重复探：其它目标测过的直接继承
+            # 公共池直接继承各目标验证通过的（并集）
             for other in self.targets.values():
                 if other is t:
                     continue
@@ -180,7 +180,6 @@ class EgressPool:
                     if len(t.good) >= t.want:
                         break
                     t.mark_good(px)
-                    t.tested.add(px)
         pool = [c for c in cands if c not in t.tested][: max(need * 3, 120)]
         if not pool:
             # 全部测过了：把标记过期的重测一轮
@@ -199,12 +198,11 @@ class EgressPool:
                 ok = await self._probe(px, t.probe)
                 t.tested.add(px)
                 if ok:
+                    # 严格按目标归属：只有亲自通过该目标探活的才进这个池
                     t.mark_good(px)
-                    # ★ 共享：一个 IP 通了就同时进所有池子（各服务各自按需拉黑）
-                    for other in self.targets.values():
-                        if other is not t:
-                            other.mark_good(px)
-                            other.tested.add(px)
+                    # 公共池是"任意目标验证通过"的并集，给没有专属目标的上游用
+                    if t.name != "default":
+                        self.targets["default"].mark_good(px)
                     got += 1
                 else:
                     t.mark_bad(px, 1800)
