@@ -148,6 +148,13 @@ def solve_param(scene: str = SCENE_ID, region: str = REGION, prefix: str = PREFI
         last = f"rc={proc.returncode} {(err.strip() or out.strip())[:120]}"
         log.warning("solver attempt %d failed: %s", i + 1, last)
         time.sleep(1.5)
+    # 可选兜底：配置了远程解算服务就用它
+    fb = (os.environ.get("ZAI_SOLVER_FALLBACK_URL")
+          or getattr(settings, "ZAI_SOLVER_FALLBACK_URL", "") or "").strip()
+    if fb:
+        alt = _solve_remote(scene, region, prefix, url=fb)
+        if alt:
+            return alt
     raise RuntimeError(f"solver failed after {attempts}: {last}")
 
 
