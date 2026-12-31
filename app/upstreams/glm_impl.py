@@ -164,7 +164,9 @@ class ZChat:
                 "auto_web_search": self.use_web_search,
                 "preview_mode": self.use_preview_mode,
                 "flags": [],
-                "enable_thinking": self.use_thinking
+                # z.ai 的思考是"先想完才答"：low 能把思考压到很短（实测几乎为 0）
+                "enable_thinking": True,
+                "reasoning_effort": os.environ.get("ZAI_REASONING_EFFORT", "low"),
             },
             "variables": self._get_context_vars(),
             "background_tasks": {
@@ -209,6 +211,7 @@ class ZChat:
                 # delta_content 追加。thinking 的增量也要算进去，否则索引对不上。
                 buf = ""
                 last_err = ""
+                deadline = time.time() + float(os.environ.get("ZAI_SOFT_DEADLINE", "55"))
                 for line in r.iter_lines():
                     if line:
                         decoded = line.decode('utf-8')
@@ -235,6 +238,8 @@ class ZChat:
 
                             except Exception:
                                 pass
+                    if time.time() > deadline and buf.strip():
+                        break
                 full_assistant_content = buf
 
             if not (full_assistant_content or "").strip() and last_err:
