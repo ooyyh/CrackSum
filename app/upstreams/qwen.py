@@ -142,7 +142,7 @@ def _synth_identity() -> Optional[Identity]:
 
 def _pick() -> Optional[Identity]:
     now = time.time()
-    with _LOCK:
+    with LOCK:
         alive = [i for i in IDENTS if not i.dead and i.used < settings.QWEN_MSGS_PER_ID]
         if alive:
             alive.sort(key=lambda i: i.used)
