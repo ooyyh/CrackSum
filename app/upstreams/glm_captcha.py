@@ -78,9 +78,10 @@ def solver_ready() -> bool:
         and (SOLVER_DIR / "node_modules").exists()
 
 
-def _solve_remote(scene: str, region: str, prefix: str) -> str:
+def _solve_remote(scene: str, region: str, prefix: str, url: str = "") -> str:
     """先问远程解算服务（VPS 上跑 solver.js，快且稳）。"""
-    url = (os.environ.get("ZAI_SOLVER_URL") or getattr(settings, "ZAI_SOLVER_URL", "") or "").strip().rstrip("/")
+    url = (url or os.environ.get("ZAI_SOLVER_URL")
+           or getattr(settings, "ZAI_SOLVER_URL", "") or "").strip().rstrip("/")
     if not url:
         return ""
     token = (os.environ.get("ZAI_SOLVER_TOKEN") or getattr(settings, "ZAI_SOLVER_TOKEN", "") or "").strip()
