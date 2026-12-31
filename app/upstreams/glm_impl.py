@@ -181,7 +181,7 @@ class ZChat:
                 "preview_mode": self.use_preview_mode,
                 "flags": [],
                 "enable_thinking": True,
-                "reasoning_effort": os.environ.get("ZAI_REASONING_EFFORT", "low"),
+                "reasoning_effort": os.environ.get("ZAI_REASONING_EFFORT", "max"),
             },
             "variables": self._get_context_vars(),
             "background_tasks": {"title_generation": True, "tags_generation": True},
@@ -260,7 +260,7 @@ class ZChat:
                 "flags": [],
                 # z.ai 的思考是"先想完才答"：low 能把思考压到很短（实测几乎为 0）
                 "enable_thinking": True,
-                "reasoning_effort": os.environ.get("ZAI_REASONING_EFFORT", "low"),
+                "reasoning_effort": os.environ.get("ZAI_REASONING_EFFORT", "max"),
             },
             "variables": self._get_context_vars(),
             "background_tasks": {
