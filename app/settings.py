@@ -76,7 +76,9 @@ CHATGPT_MODEL = os.environ.get("CHATGPT_MODEL", "gpt-anon")
 # captcha_verify_param（阿里云滑块），没有解验证码就一定是空响应，所以默认关闭。
 ENABLE_GLM = os.environ.get("ENABLE_GLM", "1") == "1"
 # 远程解算服务（在 VPS 上跑 solver.js，2s/次）；留空则用镜像内的 node
-ZAI_SOLVER_URL = os.environ.get("ZAI_SOLVER_URL", "http://38.14.255.248:8033").strip()
+# 默认用镜像里自带的 solver（Node + happy-dom），远程只做兜底
+ZAI_SOLVER_URL = os.environ.get("ZAI_SOLVER_URL", "").strip()
+ZAI_SOLVER_FALLBACK_URL = os.environ.get("ZAI_SOLVER_FALLBACK_URL", "").strip()
 ZAI_SOLVER_TOKEN = os.environ.get("ZAI_SOLVER_TOKEN", "cracksum-solver-7f3a91").strip()
 # glm 专用出口（VPS 上的 tinyproxy）；机房 IP 建不了 guest，走这个稳定
 ZAI_PROXY = os.environ.get("ZAI_PROXY",
