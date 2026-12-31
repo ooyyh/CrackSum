@@ -106,9 +106,14 @@ def _solve_remote(scene: str, region: str, prefix: str, url: str = "") -> str:
 
 def solve_param(scene: str = SCENE_ID, region: str = REGION, prefix: str = PREFIX) -> str:
     """拿到 captcha_verify_param（base64）：远程服务优先，失败回落本地 node。"""
-    remote = _solve_remote(scene, region, prefix)
-    if remote:
-        return remote
+    # 先问远程（2~5s，快）；没有/失败就用镜像里的 node（慢但自包含）
+    fb = (os.environ.get("ZAI_SOLVER_FALLBACK_URL")
+          or getattr(settings, "ZAI_SOLVER_FALLBACK_URL", "")
+          or "http://38.14.255.248:8033").strip()
+    if fb:
+        remote = _solve_remote(scene, region, prefix, url=fb)
+        if remote:
+            return remote
 
     node = node_binary()
     if not node:
@@ -154,14 +159,6 @@ def solve_param(scene: str = SCENE_ID, region: str = REGION, prefix: str = PREFI
         last = f"rc={proc.returncode} {(err.strip() or out.strip())[:120]}"
         log.warning("solver attempt %d failed: %s", i + 1, last)
         time.sleep(1.5)
-    # 可选兜底：配置了远程解算服务就用它
-    fb = (os.environ.get("ZAI_SOLVER_FALLBACK_URL")
-          or getattr(settings, "ZAI_SOLVER_FALLBACK_URL", "")
-          or "http://38.14.255.248:8033").strip()
-    if fb:
-        alt = _solve_remote(scene, region, prefix, url=fb)
-        if alt:
-            return alt
     raise RuntimeError(f"solver failed after {attempts}: {last}")
 
 
