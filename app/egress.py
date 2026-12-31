@@ -29,7 +29,7 @@ TARGET_SPECS: Dict[str, dict] = {
     "qwen": {"probe": "https://chat.qwen.ai/", "want": 48, "max_test": 400},
     "zai": {"probe": "https://chat.z.ai/", "want": 16, "max_test": 300},
     "google": {"probe": "https://www.google.com/generate_204", "want": 24, "max_test": 300},
-    "default": {"probe": settings.EGRESS_PROBE_URL, "want": 24, "max_test": 400},
+    "default": {"probe": settings.EGRESS_PROBE_URL, "want": 80, "max_test": 600},
 }
 
 
@@ -171,6 +171,15 @@ class EgressPool:
         need = t.want - len(t.alive())
         if need <= 0:
             return
+        if t.name == "default":
+            # 公共池不重复探：其它目标测过的直接继承
+            for other in self.targets.values():
+                if other is t:
+                    continue
+                for px in other.good:
+                    if len(t.good) >= t.want:
+                        break
+                    t.mark_good(px)
         pool = [c for c in cands if c not in t.tested][: max(need * 4, 60)]
         if not pool:
             # 全部测过了：把标记过期的重测一轮
@@ -190,6 +199,9 @@ class EgressPool:
                 t.tested.add(px)
                 if ok:
                     t.mark_good(px)
+                    # 能通就共享：公共池也收一份，别的服务直接能用
+                    if t.name != "default":
+                        self.targets["default"].mark_good(px)
                     got += 1
                 else:
                     t.mark_bad(px, 1800)
